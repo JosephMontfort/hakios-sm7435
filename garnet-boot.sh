@@ -27,8 +27,8 @@ RESET=$'\033[0m'
 SEP='============================================================'
 DIV='------------------------------------------------------------'
 
-DEFAULT_ARGS="bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1"
-DIAG_ARGS="bootcpu=7 buttons=1 battery=1 touchscreen=1"
+DEFAULT_ARGS="bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1"
+DIAG_ARGS="bootcpu=7 buttons=1 battery=1 touchscreen=1 launchd_unsecure_cache=1"
 
 find_file() {
     for p in "$@"; do

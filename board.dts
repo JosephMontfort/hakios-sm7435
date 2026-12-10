@@ -92,6 +92,6 @@
 	boot {
 		fastboot-product = "garnet";
 		cpus = <8>;
-		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1", "touchscreen=1";
+		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1", "touchscreen=1", "launchd_unsecure_cache=1";
 	};
 };
