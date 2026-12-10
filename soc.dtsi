@@ -1,0 +1,105 @@
+/dts-v1/;
+
+// Qualcomm Snapdragon 7s Gen 2 (SM7435-AB, "parrot").
+// Sources: live_fdt.dts (POCO X6 5G / garnet) and verified addresses from hakios-xnu-kernel-garnet (main).
+/ {
+	name = "sm7435";
+	description = "Qualcomm Snapdragon 7s Gen 2 (SM7435-AB, parrot)";
+
+	// The clocks the display block's registers need before they can be read: for a "dcs" backlight and
+	// the feature "display-scan".
+	// NOTE: gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr are not in the device tree
+	// and require verification against the vendor kernel's gcc-parrot.c / dispcc-parrot.c.
+	clocks {
+		gcc = <0x00100000>;             // clock-controller@100000 (qcom,parrot-gcc)
+		dispcc = <0x0af00000>;          // clock-controller@af00000 (qcom,parrot-dispcc)
+	};
+
+	display {
+		dsi0 = <0x0ae94000>;            // mdss_dsi0, reg "dsi_ctrl"
+		intf1 = <0x0ae36000>;           // mdss_dsi0, reg "mdp_intf_base"
+	};
+
+	// The SoC's own pins (TLMM, pinctrl@f000000): GPIO 0's registers are 0x100000 into the block.
+	pins {
+		tlmm = <0x0f100000>;            // pinctrl@f000000 + 0x100000 (verified in soc.args and hakios.focaltech.c)
+	};
+
+	// The PMIC arbiter (qcom,spmi-pmic-arb v7, bus 0): power key (PMK8350, slave 0) and volume-up (PM6450, slave 1).
+	spmi {
+		core = <0x0c400000>;            // "core" (verified in soc.args)
+		cnfg = <0x0c42d000>;            // "cnfg" (bus 0)
+		observer = <0x0c440000>;        // "obsrvr": reads
+		channels = <0x0c500000>;        // "chnls": writes
+		ee = <0>;                       // qcom,ee
+	};
+
+	// The SMMU between the SoC's devices and memory (the GPU has its own in adreno { }).
+	smmu {
+		apps = <0x15000000>;            // apps_smmu
+		audio-stream = <0x1801 0x0>;    // qcom,msm-audio-ion: iommus
+	};
+
+	// The low-power audio subsystem's blocks on the microphones' path.
+	// Only lpi and lpi-slew are verified from live_fdt.dts; remaining offsets await parrot-audio.dtsi / pinctrl-lpi.c.
+	// lpass {
+		// lpi = <0x03440000>;          // lpi_pinctrl@3440000
+		// lpi-slew = <0x034da000>;     // qcom,slew-reg
+	// };
+
+	// The way to the SoC's other processors: ADSP and other subsystems.
+	ipc {
+		aoss = <0x0c300000>;            // qcom,qmp-mbox
+		ipcc = <0x0ed18000>;            // qcom,ipcc
+		smem = <0x80900000>;            // reserved-memory qcom,smem (verified in soc.args)
+		smem-size = <0x00200000>;
+		smem-lock = <0x01f43000>;       // tcsr_mutex 3 (0x1f40000 + 3 * 0x1000)
+	};
+
+	// RPMh, for the memory bandwidth vote (feature "ddr-rpmh") and regulator requests.
+	rpmh {
+		cmd-db = <0x80860000>;          // reserved-memory qcom,cmd-db (verified in soc.args)
+		cmd-db-size = <0x00020000>;
+		rsc = <0x17a20000>;             // apps_rsc (qcom,rpmh-rsc drv-2, verified in soc.args)
+		tcs-offset = <0xd00>;           // qcom,tcs-offset
+	};
+
+	// Adreno 710 (Gen 7_3_0) blocks.
+	// Sources: live_fdt.dts (kgsl-3d0@3d00000, gmu@3d69000, kgsl-smmu@3da0000) and hakios.adreno710.c.
+	adreno {
+		gpu = <0x03d00000>;             // qcom,kgsl-3d0, reg "kgsl_3d0_reg_memory"
+		gmu = <0x03d6a000>;             // GMU register window (DT reg 0x3d68000; registers relative to 0x3d6a000)
+		gpucc = <0x03d90000>;           // clock-controller@3d90000
+		cx-misc = <0x03d9e000>;         // qcom,kgsl-3d0, reg "cx_misc"
+		rscc = <0x03d50000>;            // qcom,kgsl-3d0, reg "rscc"
+		smmu = <0x03da0000>;            // kgsl-smmu@3da0000
+		pdc = <0x0b270000>;             // qcom,gmu, reg "gmu_pdc"
+		qfprom = <0x221c8000>;          // GARNET_QFPROM_PHYS (hakios.adreno710.c)
+		tsens = <0x0c265000>;           // tsens1 (gpuss-0, gpuss-1)
+	};
+
+	// Temperature sensors (tsens0, tsens1).
+	thermal {
+		tsens = <0x0c263000 0x0c265000>;
+	};
+
+	// CPU frequency hardware (EPSS): 4x Cortex-A55 (silver) + 4x Cortex-A78 (gold).
+	cpufreq {
+		epss = <0x17d91000>;            // freq-domain0 (verified in hakios.cpufreq.c)
+		epss-domain-size = <0x1000>;
+		domain-cores = <4 4>;
+	};
+
+	// What the loader tells the kernel of the machine (verified in xnuloader/loader.c platform_garnet).
+	platform {
+		io-base = <0x00400000>;
+		io-size = <0x1B000000>;
+		ufs = <0x01d84000>;             // ufshc@1d84000, reg "ufs_mem"
+		gic-dist = <0x17200000>;        // interrupt-controller@17200000
+		gic-redist = <0x17260000>;
+		cores = <8>;
+		core-shift = <8>;
+		small-cores = <0x0f>;           // cores 0-3 (Cortex-A55)
+		psci = "smc";
+	};
+};
