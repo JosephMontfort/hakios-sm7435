@@ -8,9 +8,8 @@
 	soc = "sm7435";
 
 	// Features whose drivers exist in common and whose board/SoC sections are verified for Garnet.
-	// Note: Adreno 710 (Gen 7_3_0), FocalTech FT3683G, and dual AW88261 (with reset/spksw GPIOs)
-	// await driver/feature support on the common iOS 27 kernel.
-	features = "cpufreq-epss", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp";
+	// Note: Adreno 710 (Gen 7_3_0) and dual AW88261 (with reset/spksw GPIOs) await driver/feature support.
+	features = "cpufreq-epss", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g";
 
 	// Software backlight until gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr
 	// are verified from gcc-parrot.c / dispcc-parrot.c.
@@ -36,16 +35,16 @@
 	};
 
 	// FocalTech FT3683G touch controller on QUP1 SE3 SPI (verified in hakios.focaltech.c & live_fdt.dts).
-	// Unverified gap: vote-register and votes from gcc-parrot.c (and touch-ft3683g feature support).
-	// touch {
-		// serial-engine = <0x00a8c000>; // qupv3_se3_spi
-		// clocks = <0x28004 0x28008 0x283a8>; // gcc_qupv3_wrap1_m_ahb_clk, _s_ahb_clk, _s3_clk
-		// bus-pins = <10 11 12 13>;    // MISO, MOSI, CLK, CS
-		// interrupt = <98>;
-		// reset = <96>;
-		// analog-supply = "ldoe9";     // 3.224 V via RPMh VRM; 1.8 V I/O via PM6150L GPIO3
-		// coordinates = <1220 2712>;
-	// };
+	// Uses GENI SPI with bitbang fallback; 1.8 V I/O via PM6150L GPIO3 (SPMI 0x4c2), 3.224 V AVDD via ldoe9.
+	touch {
+		serial-engine = <0x00a8c000>; // qupv3_se3_spi
+		clocks = <0x28004 0x28008 0x283a8>; // gcc_qupv3_wrap1_m_ahb_clk, _s_ahb_clk, _s3_clk
+		bus-pins = <10 11 12 13>;    // MISO, MOSI, CLK, CS
+		interrupt = <98>;
+		reset = <96>;
+		analog-supply = "ldoe9";     // 3.224 V via RPMh VRM; 1.8 V I/O via PM6150L GPIO3
+		coordinates = <1220 2712>;
+	};
 
 	// Dual AW88261 speaker amplifiers on QUP0 SE2 I2C (verified in hakios.speaker.c & live_fdt.dts).
 	// Note: Garnet also uses reset GPIOs 43, 34 and spksw GPIO 106; sound-function awaits pinctrl-parrot.c.
@@ -93,6 +92,6 @@
 	boot {
 		fastboot-product = "garnet";
 		cpus = <8>;
-		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1";
+		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1", "touchscreen=1";
 	};
 };
