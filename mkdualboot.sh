@@ -20,7 +20,7 @@ for f in "$LOADER" "$KERNEL" "$RAMDISK" "$IDENTITY" "$MKPAYLOAD" "$MKXNUIMG"; do
     fi
 done
 
-TMP_PAYLOAD="$(mktemp /tmp/garnet-dualboot-payload.XXXXXX.bin)"
+TMP_PAYLOAD="$(mktemp "${TMPDIR:-/tmp}/garnet-dualboot-payload.XXXXXX.bin")"
 trap 'rm -f "$TMP_PAYLOAD"' EXIT
 
 python3 "$MKPAYLOAD" -o "$TMP_PAYLOAD" \
