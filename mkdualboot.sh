@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DIR="${1:-$HERE}"
+OUT="${2:-$DIR/garnet-ios27-dualboot.img}"
+CMDLINE="${CMDLINE:-bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 ufs=2}"
+
+LOADER="$DIR/loader.efi"
+KERNEL="$DIR/mach.development.bcm2837"
+RAMDISK="$DIR/userland/root26-darwin.apfs"
+IDENTITY="$DIR/userland/identity.blob"
+MKPAYLOAD="$DIR/xnuloader/mkpayload.py"
+MKXNUIMG="$DIR/mkxnuimg.py"
+
+for f in "$LOADER" "$KERNEL" "$RAMDISK" "$IDENTITY" "$MKPAYLOAD" "$MKXNUIMG"; do
+    if [ ! -f "$f" ]; then
+        echo "mkdualboot.sh: missing required file: $f" >&2
+        exit 1
+    fi
+done
+
+TMP_PAYLOAD="$(mktemp /tmp/garnet-dualboot-payload.XXXXXX.bin)"
+trap 'rm -f "$TMP_PAYLOAD"' EXIT
+
+python3 "$MKPAYLOAD" -o "$TMP_PAYLOAD" \
+    "loader.efi=$LOADER" \
+    "kernel=$KERNEL" \
+    "ramdisk=$RAMDISK" \
+    "identity=$IDENTITY" \
+    --cmdline "$CMDLINE"
+
+(cd "$DIR" && python3 "$MKXNUIMG" -d garnet -p "$TMP_PAYLOAD" -o "$OUT")
+ls -lh "$OUT"
+sha256sum "$OUT"

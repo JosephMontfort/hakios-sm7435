@@ -12,7 +12,7 @@ or, when there is none, from devices/redwood/prebuilt/.
 
 usage: mkxnuimg.py [-p payload.bin] [-o out.img]
 """
-import argparse, gzip, os, subprocess, sys
+import argparse, gzip, os, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MU = os.path.join(HERE, 'Mu-Silicium')
@@ -67,9 +67,21 @@ if args.payload:
     data = open(args.payload, 'rb').read()
     # the payload file is a complete "XNUP" container (see xnuloader/mkpayload.py)
     assert data[:4] == b'XNUP' and len(data) <= PAYLOAD_MAX - 0x1000, 'bad or oversized payload'
+    pos, total_sz = 8, struct.unpack('<I', data[4:8])[0]
+    entries = []
+    while pos + 24 <= min(len(data), 8 + total_sz):
+        name_b, sz, _ = struct.unpack('<16sII', data[pos:pos + 24])
+        name = name_b.split(b'\0', 1)[0].decode('utf-8', 'replace')
+        pos += 24
+        if not name:
+            break
+        entries.append(name)
+        pos += sz + (-sz % 16)
+    if 'loader.efi' not in entries:
+        sys.exit(f'mkxnuimg.py: refusing to pack {args.output}: XNUP payload is missing loader.efi (found: {entries})')
     blob += data
     blob += b'\0' * (-len(blob) % 16)
-    print(f'payload: {len(data)} bytes, bytesum={sum(data) & 0xffffffff:08x}')
+    print(f'payload: {len(data)} bytes, entries={entries}, bytesum={sum(data) & 0xffffffff:08x}')
 
 dtb = open(parts['dtb'], 'rb').read()
 kernel = args.output + '.kernel~'
