@@ -90,7 +90,7 @@
 		speeds-khz = <345000 500000 600000 650000 734000 816000 875000 940000>;
 		speed-levels = <64 128 192 224 256 320 384 416>;
 		speed-bus-levels = <2 4 5 6 7 8 8 8>;
-		default-speed = <1>;
+		default-speed = <8>;
 	};
 
 	// The loader under Mu-Silicium UEFI (verified in xnuloader/loader.c & garnetPkg APRIORI.inc).
@@ -111,6 +111,6 @@
 	boot {
 		fastboot-product = "garnet";
 		cpus = <8>;
-		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1", "touchscreen=1", "launchd_unsecure_cache=1";
+		bootargs = "bootcpu=7", "cpufreq=1", "ddr=2", "buttons=1", "battery=1", "adsp=1", "touchscreen=1", "launchd_unsecure_cache=1", "gpu_recover=1";
 	};
 };
