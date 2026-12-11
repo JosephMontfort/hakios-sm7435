@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>HakiOS Garnet Dual-Boot</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e14;
+    --card: #141923;
+    --card-2: #1a2130;
+    --border: #252f42;
+    --accent: #4f8cff;
+    --accent-hover: #6ba0ff;
+    --danger: #e5534b;
+    --warn: #d29922;
+    --ok: #3fb950;
+    --text: #e6edf3;
+    --muted: #8b949e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    margin: 0;
+    padding: 14px;
+    line-height: 1.4;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 1.15rem; margin: 0; font-weight: 700; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 0.78rem; margin-top: 2px; }
+  .pill {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(79, 140, 255, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(79, 140, 255, 0.35);
+    white-space: nowrap;
+  }
+  .pill.ok { background: rgba(63, 185, 80, 0.14); color: var(--ok); border-color: rgba(63, 185, 80, 0.35); }
+  .pill.warn { background: rgba(210, 153, 34, 0.14); color: var(--warn); border-color: rgba(210, 153, 34, 0.35); }
+  .pill.err { background: rgba(229, 83, 75, 0.14); color: var(--danger); border-color: rgba(229, 83, 75, 0.35); }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    font-weight: 700;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .stat {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .stat.full { grid-column: span 2; }
+  .stat-k { font-size: 0.7rem; color: var(--muted); }
+  .stat-v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; color: var(--text); margin-top: 2px; word-break: break-word; }
+  .stat-v.ok { color: var(--ok); }
+  .stat-v.warn { color: var(--warn); }
+
+  .btn {
+    width: 100%;
+    padding: 11px 14px;
+    margin-top: 8px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    color: #fff;
+    background: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition: opacity 0.15s, transform 0.08s;
+  }
+  .btn:active:not(:disabled) { transform: scale(0.99); }
+  .btn.sec { background: var(--card-2); border-color: var(--border); color: var(--text); }
+  .btn.warn { background: rgba(229, 83, 75, 0.16); border-color: rgba(229, 83, 75, 0.45); color: #ff7b72; }
+  .btn.sm { width: auto; padding: 5px 10px; margin-top: 0; font-size: 0.75rem; border-radius: 7px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .task-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .task-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .task-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(79, 140, 255, 0.25);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.75s linear infinite;
+    display: none;
+  }
+  .spinner.active { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .progress-wrap {
+    width: 100%;
+    height: 7px;
+    background: #0c1018;
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .progress-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), #79b8ff);
+    transition: width 0.25s ease;
+  }
+  .progress-bar.indet {
+    width: 38%;
+    animation: indet 1.2s ease-in-out infinite;
+  }
+  @keyframes indet {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(280%); }
+  }
+
+  .confirm-bar {
+    display: none;
+    background: rgba(210, 153, 34, 0.1);
+    border: 1px solid rgba(210, 153, 34, 0.4);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 0.83rem;
+  }
+  .confirm-bar.show { display: block; }
+  .confirm-actions { display: flex; gap: 8px; margin-top: 8px; }
+  .confirm-actions .btn { margin-top: 0; padding: 8px; font-size: 0.83rem; }
+
+  pre {
+    background: #080a0f;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+    max-height: 260px;
+    min-height: 90px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+  }
+  code { background: #0c1018; padding: 2px 5px; border-radius: 4px; font-size: 0.76rem; }
+  .hint { color: var(--muted); font-size: 0.76rem; margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>HakiOS Garnet Dual-Boot</h1>
+      <div class="sub">POCO X6 5G (SM7435-AB) &bull; Zero-GPT-Write DSU=2</div>
+    </div>
+    <span class="pill" id="slot-pill">Slot ?</span>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Device &amp; Artifacts</span>
+      <button class="btn sec sm" id="btn-refresh" onclick="refresh()">Refresh</button>
+    </div>
+    <div class="grid">
+      <div class="stat"><div class="stat-k">Device</div><div class="stat-v" id="s-dev">...</div></div>
+      <div class="stat"><div class="stat-k">boot_b Backup</div><div class="stat-v" id="s-bak">...</div></div>
+      <div class="stat"><div class="stat-k">system.apfs</div><div class="stat-v" id="s-sys">...</div></div>
+      <div class="stat"><div class="stat-k">dualboot.img</div><div class="stat-v" id="s-img">...</div></div>
+      <div class="stat full"><div class="stat-k">DSU Status</div><div class="stat-v" id="s-dsu">...</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Actions</span></div>
+    <button class="btn sec" data-act="install-dsu" onclick="startTask('install-dsu')">1. Install / Update system.apfs in DSU</button>
+    <button class="btn sec" data-act="flash-boot-b" onclick="startTask('flash-boot-b')">2. Backup &amp; Flash Dual-Boot Image to boot_b</button>
+    <button class="btn" data-act="boot-ios" onclick="askConfirm('boot-ios', 'Switch active slot to _b and reboot into iOS 27? To return to Android later: hold Vol Down + Power for Fastboot and run fastboot set_active a && fastboot reboot.')">3. Switch to Slot B &amp; Reboot into iOS 27</button>
+    <button class="btn sec" data-act="read-log" onclick="startTask('read-log')">4. Read Persistent iOS Boot Log</button>
+    <button class="btn warn" data-act="wipe-dsu" onclick="askConfirm('wipe-dsu', 'Wipe DSU system_gsi and userdata_gsi from userdata?')">Wipe DSU Allocation</button>
+
+    <div class="confirm-bar" id="confirm-bar">
+      <div id="confirm-msg"></div>
+      <div class="confirm-actions">
+        <button class="btn" id="confirm-yes">Confirm</button>
+        <button class="btn sec" onclick="hideConfirm()">Cancel</button>
+      </div>
+    </div>
+
+    <div class="hint">Return to Android (Slot A): hold <b>Vol Down + Power</b> for Fastboot, then run <code>fastboot set_active a &amp;&amp; fastboot reboot</code>.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Live Task &amp; Output</span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn sec sm" onclick="copyLog()">Copy</button>
+        <button class="btn sec sm" onclick="clearLog()">Clear</button>
+      </div>
+    </div>
+    <div class="task-box">
+      <div class="task-top">
+        <div class="task-left">
+          <span class="spinner" id="spinner"></span>
+          <span class="pill" id="task-badge">Idle</span>
+          <span id="task-name" style="color:var(--muted);font-weight:500;"></span>
+        </div>
+        <span class="sub" id="task-timer" style="margin:0;font-family:monospace;">00:00</span>
+      </div>
+      <div class="progress-wrap"><div class="progress-bar" id="pbar"></div></div>
+      <pre id="log">Ready.</pre>
+    </div>
+  </div>
+
+<script>
+const BIN = "/system/bin/hakios-dualboot";
+let pollTimer = null;
+let secTimer = null;
+let startedAt = 0;
+let pendingCmd = null;
+
+function execShell(cmd) {
+  return new Promise((resolve) => {
+    if (typeof ksu !== "undefined" && ksu.exec) {
+      const cb = "cb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+      window[cb] = (errno, stdout, stderr) => {
+        delete window[cb];
+        resolve({ errno, stdout: stdout || "", stderr: stderr || "" });
+      };
+      ksu.exec(cmd, "{}", cb);
+    } else {
+      resolve({ errno: 1, stdout: "", stderr: "KernelSU JS bridge unavailable." });
+    }
+  });
+}
+
+function fmtBytes(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return n || "?";
+  if (num >= 1073741824) return (num / 1073741824).toFixed(2) + " GiB";
+  if (num >= 1048576) return (num / 1048576).toFixed(2) + " MiB";
+  if (num >= 1024) return (num / 1024).toFixed(1) + " KiB";
+  return num + " B";
+}
+
+function fmtTime(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return m + ":" + s;
+}
+
+function setBusy(busy) {
+  document.querySelectorAll("[data-act]").forEach((b) => { b.disabled = busy; });
+  document.getElementById("btn-refresh").disabled = busy;
+  document.getElementById("spinner").classList.toggle("active", busy);
+}
+
+function setBadge(text, cls) {
+  const b = document.getElementById("task-badge");
+  b.textContent = text;
+  b.className = "pill" + (cls ? " " + cls : "");
+}
+
+function setProgress(pctStr, running) {
+  const bar = document.getElementById("pbar");
+  if (pctStr && /^\d+%$/.test(pctStr)) {
+    bar.classList.remove("indet");
+    bar.style.width = pctStr;
+  } else if (running) {
+    bar.style.width = "";
+    bar.classList.add("indet");
+  } else {
+    bar.classList.remove("indet");
+    bar.style.width = pctStr === "done" ? "100%" : "0%";
+  }
+}
+
+function setLog(txt) {
+  const el = document.getElementById("log");
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+  el.textContent = txt || "";
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+function askConfirm(cmd, msg) {
+  pendingCmd = cmd;
+  document.getElementById("confirm-msg").textContent = msg;
+  document.getElementById("confirm-bar").classList.add("show");
+  document.getElementById("confirm-yes").onclick = () => {
+    const c = pendingCmd;
+    hideConfirm();
+    if (c) startTask(c);
+  };
+}
+
+function hideConfirm() {
+  pendingCmd = null;
+  document.getElementById("confirm-bar").classList.remove("show");
+}
+
+async function refresh() {
+  const r = await execShell(BIN + " status");
+  const lines = (r.stdout + "\n" + r.stderr).trim().split("\n");
+  const map = {};
+  for (const l of lines) {
+    const i = l.indexOf("=");
+    if (i > 0) map[l.slice(0, i)] = l.slice(i + 1);
+  }
+  document.getElementById("s-dev").textContent = map.device || "?";
+  const slot = map.slot || "?";
+  const sp = document.getElementById("slot-pill");
+  sp.textContent = "Slot " + slot;
+  sp.className = "pill " + (slot === "_a" ? "ok" : "warn");
+
+  const bak = document.getElementById("s-bak");
+  bak.textContent = map.boot_b_backup === "missing" ? "not backed up" : fmtBytes(map.boot_b_backup) + " (" + (map.boot_b_magic || "?") + ")";
+  bak.className = "stat-v " + (map.boot_b_backup === "missing" ? "warn" : "ok");
+
+  const sys = document.getElementById("s-sys");
+  sys.textContent = fmtBytes(map.system_apfs);
+  sys.className = "stat-v " + (map.system_apfs === "missing" ? "warn" : "ok");
+
+  const img = document.getElementById("s-img");
+  img.textContent = fmtBytes(map.dualboot_img);
+  img.className = "stat-v " + (map.dualboot_img === "missing" ? "warn" : "ok");
+
+  const dsu = document.getElementById("s-dsu");
+  dsu.textContent = map.dsu || "?";
+  dsu.className = "stat-v " + ((map.dsu || "").includes("installed") ? "ok" : "warn");
+}
+
+function stopTimers() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  if (secTimer) { clearInterval(secTimer); secTimer = null; }
+}
+
+async function pollOnce() {
+  const r = await execShell(BIN + " poll-bg");
+  const raw = r.stdout || "";
+  const sep = raw.indexOf("---LOG---\n");
+  const head = sep >= 0 ? raw.slice(0, sep) : raw;
+  const body = sep >= 0 ? raw.slice(sep + 10) : r.stderr;
+  const meta = {};
+  head.trim().split("\n").forEach((l) => {
+    const i = l.indexOf("=");
+    if (i > 0) meta[l.slice(0, i)] = l.slice(i + 1);
+  });
+
+  if (body.trim()) setLog(body.trim());
+  document.getElementById("task-name").textContent = meta.cmd || "";
+
+  if (meta.state === "running") {
+    setBusy(true);
+    setBadge(meta.pct ? "Running " + meta.pct : "Running...", "");
+    setProgress(meta.pct || "", true);
+  } else if (meta.state === "done") {
+    stopTimers();
+    setBusy(false);
+    const ok = meta.rc === "0";
+    setBadge(ok ? "Completed" : "Failed (" + (meta.rc || "?") + ")", ok ? "ok" : "err");
+    setProgress(ok ? "done" : "", false);
+    refresh();
+  } else {
+    stopTimers();
+    setBusy(false);
+    setBadge("Idle", "");
+    setProgress("", false);
+  }
+}
+
+async function startTask(cmd) {
+  hideConfirm();
+  stopTimers();
+  setBusy(true);
+  setBadge("Starting...", "");
+  document.getElementById("task-name").textContent = cmd;
+  startedAt = Date.now();
+  document.getElementById("task-timer").textContent = "00:00";
+  setProgress("", true);
+  setLog("Starting: " + cmd + " ...");
+
+  const r = await execShell(BIN + " start-bg " + cmd);
+  if (r.errno !== 0) {
+    setBusy(false);
+    setBadge("Error", "err");
+    setProgress("", false);
+    setLog((r.stdout + "\n" + r.stderr).trim() || "Failed to start task.");
+    return;
+  }
+  secTimer = setInterval(() => {
+    const s = Math.floor((Date.now() - startedAt) / 1000);
+    document.getElementById("task-timer").textContent = fmtTime(s);
+  }, 500);
+  pollOnce();
+  pollTimer = setInterval(pollOnce, 500);
+}
+
+function copyLog() {
+  const txt = document.getElementById("log").textContent;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt);
+  }
+}
+function clearLog() { setLog("Ready."); }
+
+refresh();
+pollOnce();
+</script>
+</body>
+</html>

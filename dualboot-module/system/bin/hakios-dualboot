@@ -1,0 +1,302 @@
+#!/system/bin/sh
+# HakiOS Garnet PC-Free Dual-Boot Backend (KernelSU / Magisk / Root Shell)
+set -u
+
+ESSENTIALS="/storage/emulated/0/Download/hackios-xnu-kernel-essentials-27"
+SYS_IMG="${SYS_IMG:-$ESSENTIALS/userland/system.apfs}"
+BOOT_IMG="${BOOT_IMG:-$ESSENTIALS/garnet-ios27-dualboot.img}"
+LOG_OUT="${LOG_OUT:-/storage/emulated/0/Download/garnet-ios27-dualboot-log.txt}"
+BACKUP_DIR="/data/adb/hakios-dualboot"
+TASK_PID="$BACKUP_DIR/task.pid"
+TASK_RC="$BACKUP_DIR/task.rc"
+TASK_LOG="$BACKUP_DIR/task.log"
+TASK_CMD="$BACKUP_DIR/task.cmd"
+BOOT_B_DEV="/dev/block/by-name/boot_b"
+USERDATA_DEV="/dev/block/by-name/userdata"
+GSI_TOOL="/system/bin/gsi_tool"
+
+find_bootctl() {
+  for p in /data/adb/ksu/bin/bootctl /system/bin/bootctl /vendor/bin/bootctl; do
+    [ -x "$p" ] && { echo "$p"; return 0; }
+  done
+  command -v bootctl 2>/dev/null && return 0
+  return 1
+}
+
+BOOTCTL=$(find_bootctl || true)
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+check_slot_a() {
+  local slot
+  slot=$(getprop ro.boot.slot_suffix)
+  [ "$slot" = "_a" ] || die "Active slot is '$slot' (expected '_a'). Refusing to touch boot_b."
+}
+
+cmd_status() {
+  local slot dev dsu_st sys_sz boot_ok bak_ok boot_b_hdr log_sz
+  slot=$(getprop ro.boot.slot_suffix)
+  dev=$(getprop ro.product.device)
+  dsu_st=$("$GSI_TOOL" status 2>&1 | tr '\n' ' ' | sed 's/ *$//')
+  [ -f "$SYS_IMG" ] && sys_sz=$(wc -c < "$SYS_IMG" | tr -d ' ') || sys_sz="missing"
+  [ -f "$BOOT_IMG" ] && boot_ok=$(wc -c < "$BOOT_IMG" | tr -d ' ') || boot_ok="missing"
+  [ -s "$BACKUP_DIR/boot_b.orig.img" ] && bak_ok=$(wc -c < "$BACKUP_DIR/boot_b.orig.img" | tr -d ' ') || bak_ok="missing"
+  boot_b_hdr=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
+  [ -n "$boot_b_hdr" ] || boot_b_hdr="unknown"
+  [ -s "$LOG_OUT" ] && log_sz=$(wc -c < "$LOG_OUT" | tr -d ' ') || log_sz="0"
+  echo "device=$dev"
+  echo "slot=$slot"
+  echo "dsu=$dsu_st"
+  echo "system_apfs=$sys_sz"
+  echo "dualboot_img=$boot_ok"
+  echo "boot_b_backup=$bak_ok"
+  echo "boot_b_magic=$boot_b_hdr"
+  echo "log_size=$log_sz"
+  echo "bootctl=${BOOTCTL:-missing}"
+}
+
+cmd_install_dsu() {
+  local img="${1:-$SYS_IMG}"
+  [ -x "$GSI_TOOL" ] || die "gsi_tool not found at $GSI_TOOL"
+  [ -f "$img" ] || die "system.apfs not found: $img"
+
+  local size avail_kb need_kb
+  size=$(wc -c < "$img" | tr -d ' ')
+  awk -v s="$size" 'BEGIN { exit (s > 0 ? 0 : 1) }' || die "system.apfs is empty"
+  awk -v s="$size" 'BEGIN { exit (s % 4096 == 0 ? 0 : 1) }' || die "system.apfs size ($size) is not 4096-byte aligned"
+
+  avail_kb=$(df -Pk /data | awk 'NR==2 {print $4}')
+  need_kb=$(awk -v s="$size" 'BEGIN { printf "%.0f", (s / 1024) + 2097152 }')
+  awk -v a="${avail_kb:-0}" -v n="$need_kb" 'BEGIN { exit (a >= n ? 0 : 1) }' || die "Insufficient /data free space (${avail_kb} KiB < ${need_kb} KiB)"
+
+  if "$GSI_TOOL" status 2>/dev/null | grep -qE "installed|running"; then
+    echo "Wiping existing DSU allocation..."
+    "$GSI_TOOL" disable >/dev/null 2>&1 || true
+    "$GSI_TOOL" wipe || die "gsi_tool wipe failed"
+  fi
+
+  echo "Installing $img ($size bytes) into DSU via pipe (1-3 min)..."
+  if ! cat "$img" | "$GSI_TOOL" install --gsi-size "$size" --userdata-size 8388608 --no-reboot; then
+    echo "Install failed; cleaning up..."
+    "$GSI_TOOL" cancel >/dev/null 2>&1 || true
+    "$GSI_TOOL" wipe >/dev/null 2>&1 || true
+    die "gsi_tool install failed"
+  fi
+
+  "$GSI_TOOL" disable || die "gsi_tool disable failed"
+  echo "DSU installed and disabled for Android boots:"
+  "$GSI_TOOL" status
+}
+
+cmd_wipe_dsu() {
+  [ -x "$GSI_TOOL" ] || die "gsi_tool not found"
+  "$GSI_TOOL" disable >/dev/null 2>&1 || true
+  "$GSI_TOOL" wipe || die "gsi_tool wipe failed"
+  echo "DSU wiped."
+}
+
+cmd_flash_boot_b() {
+  local img="${1:-$BOOT_IMG}"
+  check_slot_a
+  [ -f "$img" ] || die "Dual-boot image not found: $img"
+  [ -e "$BOOT_B_DEV" ] || die "boot_b block device not found: $BOOT_B_DEV"
+
+  local magic size part_bytes
+  magic=$(dd if="$img" bs=8 count=1 2>/dev/null)
+  [ "$magic" = "ANDROID!" ] || die "$img does not have ANDROID! boot header"
+
+  size=$(wc -c < "$img" | tr -d ' ')
+  part_bytes=$(blockdev --getsize64 "$BOOT_B_DEV" 2>/dev/null || echo 201326592)
+  [ "$size" -le "$part_bytes" ] || die "Image ($size B) exceeds boot_b ($part_bytes B)"
+
+  mkdir -p "$BACKUP_DIR"
+  local bak="$BACKUP_DIR/boot_b.orig.img"
+  local bak_sz=0
+  [ -f "$bak" ] && bak_sz=$(wc -c < "$bak" | tr -d ' ')
+  if [ ! -s "$bak" ] || [ "$bak_sz" -ne "$part_bytes" ]; then
+    local bak_tmp="$bak.tmp"
+    echo "Backing up original boot_b ($part_bytes bytes) to $bak..."
+    dd if="$BOOT_B_DEV" of="$bak_tmp" bs=4096 conv=fsync || {
+      rm -f "$bak_tmp"
+      die "boot_b backup failed; refusing to overwrite boot_b"
+    }
+    local tmp_sz dev_sha bak_sha
+    tmp_sz=$(wc -c < "$bak_tmp" | tr -d ' ')
+    [ "$tmp_sz" -eq "$part_bytes" ] || {
+      rm -f "$bak_tmp"
+      die "boot_b backup size mismatch ($tmp_sz != $part_bytes); refusing to overwrite boot_b"
+    }
+    dev_sha=$(sha256sum "$BOOT_B_DEV" | awk '{print $1}')
+    bak_sha=$(sha256sum "$bak_tmp" | awk '{print $1}')
+    [ -n "$dev_sha" ] && [ "$dev_sha" = "$bak_sha" ] || {
+      rm -f "$bak_tmp"
+      die "boot_b backup SHA-256 mismatch ($dev_sha != $bak_sha); refusing to overwrite boot_b"
+    }
+    mv -f "$bak_tmp" "$bak" || die "Failed to finalize boot_b backup"
+    echo "boot_b backup verified (SHA-256: $bak_sha)."
+  fi
+
+  echo "Flashing $img ($size bytes) to $BOOT_B_DEV..."
+  dd if="$img" of="$BOOT_B_DEV" bs=4096 conv=fsync || die "dd to boot_b failed"
+
+  local src_sha dst_sha
+  src_sha=$(sha256sum "$img" | awk '{print $1}')
+  dst_sha=$(dd if="$BOOT_B_DEV" bs="$size" count=1 2>/dev/null | sha256sum | awk '{print $1}')
+  [ "$src_sha" = "$dst_sha" ] || die "Readback SHA-256 mismatch ($src_sha != $dst_sha)"
+  echo "boot_b flashed and verified (SHA-256: $src_sha)."
+}
+
+cmd_boot_ios() {
+  check_slot_a
+  [ -n "$BOOTCTL" ] || die "bootctl not found"
+  local st
+  st=$("$GSI_TOOL" status 2>&1 || true)
+  echo "$st" | grep -q "installed" || die "DSU is not installed. Run Install DSU first."
+  if echo "$st" | grep -q "enabled"; then
+    "$GSI_TOOL" disable >/dev/null 2>&1 || true
+  fi
+  local magic
+  magic=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null)
+  [ "$magic" = "ANDROID!" ] || die "boot_b does not contain a valid boot image. Run Flash boot_b first."
+
+  echo "Switching active slot to _b (iOS 27) and rebooting..."
+  echo "To return to Android later: hold Vol Down + Power -> fastboot set_active a && fastboot reboot"
+  "$BOOTCTL" set-active-boot-slot 1 || die "bootctl set-active-boot-slot 1 failed"
+  sync
+  svc power reboot 2>/dev/null || reboot
+}
+
+cmd_read_log() {
+  local out="${1:-$LOG_OUT}"
+  local meta=""
+  for f in /metadata/gsi/dsu/*/lp_metadata; do
+    [ -f "$f" ] && { meta="$f"; break; }
+  done
+  [ -n "$meta" ] || die "No DSU lp_metadata found under /metadata/gsi/dsu/"
+  [ -e "$USERDATA_DEV" ] || die "userdata block device not found: $USERDATA_DEV"
+
+  local extents
+  extents=$(od -An -v -tu1 "$meta" | awk '
+    function u32(o) { return b[o] + b[o+1]*256 + b[o+2]*65536 + b[o+3]*16777216 }
+    function u64(o) { return u32(o) + u32(o+4)*4294967296 }
+    { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+    END {
+      if (n < 4352 || u32(0) != 1634485351 || u32(4096) != 1095520304) exit 1
+      hs = u32(4104); t = 4096 + hs
+      po = u32(4176); pn = u32(4180); ps = u32(4184)
+      eo = u32(4188); en = u32(4192); es = u32(4196)
+      for (i = 0; i < pn; i++) {
+        e = t + po + i * ps
+        name = ""
+        for (k = 0; k < 36; k++) {
+          c = b[e + k]
+          if (c == 0) break
+          name = name sprintf("%c", c)
+        }
+        if (name == "userdata_gsi") {
+          first = u32(e + 40); cnt = u32(e + 44)
+          for (x = 0; x < cnt; x++) {
+            ex = t + eo + (first + x) * es
+            if (u32(ex + 8) == 0) printf "%d %d\n", u64(ex + 12), u64(ex)
+          }
+          exit 0
+        }
+      }
+      exit 2
+    }') || die "Failed to parse userdata_gsi extents from $meta"
+
+  : > "$out.raw" || die "Cannot write $out.raw"
+  local old_ifs="$IFS"
+  IFS='
+'
+  for line in $extents; do
+    local sec cnt skip_blk cnt_blk
+    sec=${line%% *}
+    cnt=${line##* }
+    skip_blk=$((sec / 8))
+    cnt_blk=$((cnt / 8))
+    [ "$cnt_blk" -gt 0 ] || continue
+    dd if="$USERDATA_DEV" bs=4096 skip="$skip_blk" count="$cnt_blk" 2>/dev/null >> "$out.raw"
+  done
+  IFS="$old_ifs"
+
+  # Extract NUL-terminated ASCII log only (omit trailing uninitialized/ext4 blocks).
+  tr '\0' '\034' < "$out.raw" | awk 'BEGIN{RS="\034"} {printf "%s", $0; exit}' > "$out.tmp"
+  rm -f "$out.raw"
+  mv -f "$out.tmp" "$out" || die "Failed to write $out"
+  if [ ! -s "$out" ]; then
+    echo "userdata_gsi log is currently empty (no iOS dual-boot log written yet)."
+    return 0
+  fi
+  echo "Saved dual-boot log to $out ($(wc -c < "$out" | tr -d ' ') bytes):"
+  echo "----------------------------------------"
+  cat "$out"
+}
+
+is_task_running() {
+  [ -f "$TASK_PID" ] || return 1
+  local pid
+  pid=$(cat "$TASK_PID" 2>/dev/null || true)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+cmd_start_bg() {
+  local sub="${1:-}"
+  case "$sub" in
+    install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log) ;;
+    *) die "Unsupported background command: $sub" ;;
+  esac
+  if is_task_running; then
+    die "Another task ($(cat "$TASK_CMD" 2>/dev/null || echo unknown)) is already running."
+  fi
+  mkdir -p "$BACKUP_DIR"
+  rm -f "$TASK_RC" "$TASK_PID"
+  echo "$sub" > "$TASK_CMD"
+  : > "$TASK_LOG"
+  (
+    "$0" "$sub" >"$TASK_LOG" 2>&1
+    echo $? > "$TASK_RC"
+  ) </dev/null >/dev/null 2>&1 &
+  echo $! > "$TASK_PID"
+  echo "started=$sub pid=$!"
+}
+
+cmd_poll_bg() {
+  local state="idle" rc="" cmd="" pct=""
+  [ -f "$TASK_CMD" ] && cmd=$(cat "$TASK_CMD" 2>/dev/null || true)
+  if is_task_running; then
+    state="running"
+  elif [ -f "$TASK_RC" ]; then
+    rc=$(cat "$TASK_RC" 2>/dev/null || true)
+    state="done"
+  fi
+  if [ -f "$TASK_LOG" ]; then
+    pct=$(tr '\r' '\n' < "$TASK_LOG" | grep -oE '[0-9]{1,3}%' | tail -n 1 || true)
+  fi
+  echo "state=$state"
+  echo "cmd=$cmd"
+  echo "rc=$rc"
+  echo "pct=$pct"
+  echo "---LOG---"
+  if [ -f "$TASK_LOG" ]; then
+    tr '\r' '\n' < "$TASK_LOG" | tail -c 32768
+  fi
+}
+
+case "${1:-status}" in
+  status) cmd_status ;;
+  install-dsu) cmd_install_dsu "${2:-}" ;;
+  wipe-dsu) cmd_wipe_dsu ;;
+  flash-boot-b) cmd_flash_boot_b "${2:-}" ;;
+  boot-ios) cmd_boot_ios ;;
+  read-log) cmd_read_log "${2:-}" ;;
+  start-bg) cmd_start_bg "${2:-}" ;;
+  poll-bg) cmd_poll_bg ;;
+  *)
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log|start-bg|poll-bg}"
+    exit 1
+    ;;
+esac
