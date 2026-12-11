@@ -223,8 +223,20 @@ cmd_read_log() {
   done
   IFS="$old_ifs"
 
-  # Extract NUL-terminated ASCII log only (omit trailing uninitialized/ext4 blocks).
-  tr '\0' '\034' < "$out.raw" | awk 'BEGIN{RS="\034"} {printf "%s", $0; exit}' > "$out.tmp"
+  # Extract ASCII log up to the trailing >=64-NUL padding (preserving log across embedded NULs in binary tails).
+  tr '\0' '\034' < "$out.raw" | awk '
+    BEGIN { for (i = 0; i < 64; i++) z = z "\034" }
+    {
+      idx = index($0, z)
+      if (idx > 0) {
+        s = substr($0, 1, idx - 1)
+        gsub(/\034/, "", s)
+        printf "%s", s
+        exit
+      }
+      gsub(/\034/, "")
+      print
+    }' | tr -cd '\t\n\r -~' > "$out.tmp"
   rm -f "$out.raw"
   mv -f "$out.tmp" "$out" || die "Failed to write $out"
   if [ ! -s "$out" ]; then
