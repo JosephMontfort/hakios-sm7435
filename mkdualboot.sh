@@ -2,7 +2,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-DIR="${1:-$HERE}"
+DIR="$(cd "${1:-$HERE}" && pwd)"
 OUT="${2:-$DIR/garnet-ios27-dualboot.img}"
 CMDLINE="${CMDLINE:-cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 ufs=2}"
 
