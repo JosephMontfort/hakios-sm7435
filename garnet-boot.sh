@@ -145,8 +145,30 @@ return_to_loader() {
 
 fetch_log_now() {
     need_xl || return 1
-    check_loader || return 1
-    ./xl log
+
+    mkdir -p logs
+
+    local stamp logfile status
+
+    stamp="$(date +%Y%m%d-%H%M%S-%N)"
+    logfile="logs/garnet-loader-kernel-$stamp.txt"
+
+    printf '\nFetching loader/kernel log...\n'
+    printf 'Saving to: %s\n\n' "$logfile"
+
+    ./xl log > "$logfile" 2>&1
+    status=$?
+
+    if [ -s "$logfile" ]; then
+        printf '\nLog output saved: %s\n' "$logfile"
+        printf 'Size: '
+        du -h "$logfile" | cut -f1
+    else
+        printf '\n[WARNING] xl log produced no output. Exit status: %s\n' "$status" >> "$logfile"
+        printf 'No log data received. Check USB loader connection.\n'
+    fi
+
+    return "$status"
 }
 
 boot_system() {
