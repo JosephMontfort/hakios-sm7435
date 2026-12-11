@@ -7,6 +7,8 @@ SYS_IMG="${SYS_IMG:-$ESSENTIALS/userland/system.apfs}"
 BOOT_IMG="${BOOT_IMG:-$ESSENTIALS/garnet-ios27-dualboot.img}"
 LOG_DIR="/storage/emulated/0/Download"
 BACKUP_DIR="/data/adb/hakios-dualboot"
+CMDLINE_CONF="$BACKUP_DIR/cmdline.conf"
+DEFAULT_CMDLINE="bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 ufs=2"
 TASK_PID="$BACKUP_DIR/task.pid"
 TASK_RC="$BACKUP_DIR/task.rc"
 TASK_LOG="$BACKUP_DIR/task.log"
@@ -58,6 +60,249 @@ cmd_status() {
   echo "boot_b_magic=$boot_b_hdr"
   echo "log_size=$log_sz"
   echo "bootctl=${BOOTCTL:-missing}"
+}
+
+validate_cmdline() {
+  local s="$1"
+  local len=${#s}
+  [ "$len" -le 607 ] || die "cmdline length ($len) exceeds 607-char limit"
+  case "$s" in
+    *"
+"*) die "cmdline must be a single line" ;;
+  esac
+  local clean
+  clean=$(printf '%s' "$s" | tr -cd ' -~')
+  [ "$clean" = "$s" ] || die "cmdline contains non-printable ASCII characters"
+}
+
+read_u32le() {
+  dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -v -tu1 | awk '{printf "%.0f", $1 + $2*256 + $3*65536 + $4*16777216}'
+}
+
+write_u32le() {
+  local v="$1"
+  printf "\\$(printf '%03o' $((v & 255)))\\$(printf '%03o' $(((v >> 8) & 255)))\\$(printf '%03o' $(((v >> 16) & 255)))\\$(printf '%03o' $(((v >> 24) & 255)))"
+}
+
+find_xnup_offset() {
+  local blob="$1"
+  # BootShim (176) + UEFI FD (0x300000 = 3145728) = 3145904
+  local magic
+  magic=$(dd if="$blob" bs=1 skip=3145904 count=4 2>/dev/null || true)
+  if [ "$magic" = "XNUP" ]; then
+    echo 3145904
+    return 0
+  fi
+  return 1
+}
+
+find_dtb_offset() {
+  local kfile="$1" ksz="$2"
+  # DTB is appended after gzip(blob); scan the tail (~1.5 MiB, 4096-aligned) for FDT magic 0xd00dfeed where off + totalsize == ksz
+  local tail_start=0
+  if [ "$ksz" -gt 1572864 ]; then
+    tail_start=$(( ((ksz - 1572864) / 4096) * 4096 ))
+  fi
+  dd if="$kfile" bs=4096 skip=$((tail_start / 4096)) 2>/dev/null | od -An -v -tu1 | awk -v base="$tail_start" -v ksz="$ksz" '
+    { for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+    END {
+      for (i = 0; i + 8 <= n; i++) {
+        if (b[i] == 208 && b[i+1] == 13 && b[i+2] == 254 && b[i+3] == 237) {
+          ts = b[i+4]*16777216 + b[i+5]*65536 + b[i+6]*256 + b[i+7]
+          if (base + i + ts == ksz) {
+            printf "%.0f", base + i
+            exit 0
+          }
+        }
+      }
+      exit 1
+    }'
+}
+
+extract_img_cmdline() {
+  local img="$1"
+  [ -f "$img" ] || return 1
+  local magic psz ksz
+  magic=$(dd if="$img" bs=8 count=1 2>/dev/null || true)
+  [ "$magic" = "ANDROID!" ] || return 1
+  psz=$(read_u32le "$img" 36)
+  ksz=$(read_u32le "$img" 8)
+  [ "$psz" -gt 0 ] && [ "$ksz" -gt 0 ] || return 1
+  local tmpd
+  tmpd=$(mktemp -d "${TMPDIR:-/data/local/tmp}/hakios-cmd.XXXXXX") || return 1
+  dd if="$img" bs="$psz" skip=1 count=$(( (ksz + psz - 1) / psz )) 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
+  local dtb_off
+  dtb_off=$(find_dtb_offset "$tmpd/k.bin" "$ksz") || { rm -rf "$tmpd"; return 1; }
+  if ! head -c "$dtb_off" "$tmpd/k.bin" | gzip -dc > "$tmpd/blob.bin" 2>/dev/null; then
+    rm -rf "$tmpd"
+    return 1
+  fi
+  local xoff
+  xoff=$(find_xnup_offset "$tmpd/blob.bin") || { rm -rf "$tmpd"; return 1; }
+  local total_sz pos end_off found=""
+  total_sz=$(read_u32le "$tmpd/blob.bin" $((xoff + 4)))
+  pos=$((xoff + 8))
+  end_off=$((xoff + 8 + total_sz))
+  while [ $((pos + 24)) -le "$end_off" ]; do
+    local ename esz
+    ename=$(dd if="$tmpd/blob.bin" bs=1 skip="$pos" count=16 2>/dev/null | tr -d '\0')
+    [ -n "$ename" ] || break
+    esz=$(read_u32le "$tmpd/blob.bin" $((pos + 16)))
+    pos=$((pos + 24))
+    if [ "$ename" = "cmdline" ]; then
+      found=$(dd if="$tmpd/blob.bin" bs=1 skip="$pos" count="$esz" 2>/dev/null | tr -d '\0')
+      break
+    fi
+    pos=$((pos + esz + ((16 - (esz % 16)) % 16)))
+  done
+  rm -rf "$tmpd"
+  printf '%s' "$found"
+}
+
+patch_dualboot_img() {
+  local src="$1" dst="$2" new_cmd="$3"
+  validate_cmdline "$new_cmd"
+  [ -f "$src" ] || die "Source image not found: $src"
+  local magic psz ksz rsz
+  magic=$(dd if="$src" bs=8 count=1 2>/dev/null || true)
+  [ "$magic" = "ANDROID!" ] || die "$src does not have ANDROID! boot header"
+  psz=$(read_u32le "$src" 36)
+  ksz=$(read_u32le "$src" 8)
+  rsz=$(read_u32le "$src" 16)
+  [ "$psz" -ge 2048 ] && [ "$ksz" -gt 0 ] || die "Invalid ANDROID! header in $src"
+
+  local tmpd
+  tmpd=$(mktemp -d "${TMPDIR:-/data/local/tmp}/hakios-patch.XXXXXX") || die "mktemp failed"
+  trap 'rm -rf "${tmpd:-}"' EXIT 2>/dev/null || true
+
+  local kpages=$(( (ksz + psz - 1) / psz ))
+  local rpages=$(( (rsz + psz - 1) / psz ))
+  dd if="$src" bs="$psz" count=1 of="$tmpd/hdr.bin" 2>/dev/null
+  dd if="$src" bs="$psz" skip=1 count="$kpages" 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
+  if [ "$rpages" -gt 0 ]; then
+    dd if="$src" bs="$psz" skip=$((1 + kpages)) count="$rpages" of="$tmpd/ramdisk.pages" 2>/dev/null
+  else
+    : > "$tmpd/ramdisk.pages"
+  fi
+
+  local dtb_off
+  dtb_off=$(find_dtb_offset "$tmpd/k.bin" "$ksz") || { rm -rf "$tmpd"; die "Failed to locate DTB trailer in kernel"; }
+  tail -c $((ksz - dtb_off)) "$tmpd/k.bin" > "$tmpd/dtb.bin"
+  head -c "$dtb_off" "$tmpd/k.bin" | gzip -dc > "$tmpd/blob.bin" 2>/dev/null || { rm -rf "$tmpd"; die "Failed to decompress kernel blob"; }
+
+  local xoff
+  xoff=$(find_xnup_offset "$tmpd/blob.bin") || { rm -rf "$tmpd"; die "XNUP payload not found at expected offset"; }
+  local total_sz pos end_off has_loader=0 cmd_entry_off=-1
+  total_sz=$(read_u32le "$tmpd/blob.bin" $((xoff + 4)))
+  pos=$((xoff + 8))
+  end_off=$((xoff + 8 + total_sz))
+
+  while [ $((pos + 24)) -le "$end_off" ]; do
+    local ename esz
+    ename=$(dd if="$tmpd/blob.bin" bs=1 skip="$pos" count=16 2>/dev/null | tr -d '\0')
+    [ -n "$ename" ] || break
+    [ "$ename" = "loader.efi" ] && has_loader=1
+    esz=$(read_u32le "$tmpd/blob.bin" $((pos + 16)))
+    if [ "$ename" = "cmdline" ]; then
+      cmd_entry_off=$pos
+      break
+    fi
+    pos=$((pos + 24 + esz + ((16 - (esz % 16)) % 16)))
+  done
+
+  [ "$has_loader" -eq 1 ] || { rm -rf "$tmpd"; die "XNUP payload is missing loader.efi"; }
+  if [ "$cmd_entry_off" -lt 0 ]; then
+    # No existing cmdline entry; insert before trailing 24-byte zero sentinel
+    cmd_entry_off=$((end_off - 24))
+  fi
+
+  # Copy blob prefix up to cmd_entry_off
+  dd if="$tmpd/blob.bin" bs=4096 count=$((cmd_entry_off / 4096)) of="$tmpd/blob_new.bin" 2>/dev/null
+  local rem=$((cmd_entry_off % 4096))
+  if [ "$rem" -gt 0 ]; then
+    dd if="$tmpd/blob.bin" bs=1 skip=$((cmd_entry_off - rem)) count="$rem" >> "$tmpd/blob_new.bin" 2>/dev/null
+  fi
+
+  # Write new cmdline entry if non-empty
+  local new_xnup_total
+  if [ -n "$new_cmd" ]; then
+    local csz=$(( ${#new_cmd} + 1 ))
+    local cpad=$(( (16 - (csz % 16)) % 16 ))
+    printf 'cmdline\0\0\0\0\0\0\0\0\0' >> "$tmpd/blob_new.bin"
+    write_u32le "$csz" >> "$tmpd/blob_new.bin"
+    write_u32le 0 >> "$tmpd/blob_new.bin"
+    printf '%s\0' "$new_cmd" >> "$tmpd/blob_new.bin"
+    [ "$cpad" -gt 0 ] && dd if=/dev/zero bs=1 count="$cpad" >> "$tmpd/blob_new.bin" 2>/dev/null
+  fi
+  # Trailing 24-byte null terminator
+  dd if=/dev/zero bs=1 count=24 >> "$tmpd/blob_new.bin" 2>/dev/null
+
+  local new_blob_sz
+  new_blob_sz=$(wc -c < "$tmpd/blob_new.bin" | tr -d ' ')
+  new_xnup_total=$((new_blob_sz - xoff - 8))
+  # Pad blob to 16 bytes
+  local bpad=$(( (16 - (new_blob_sz % 16)) % 16 ))
+  [ "$bpad" -gt 0 ] && dd if=/dev/zero bs=1 count="$bpad" >> "$tmpd/blob_new.bin" 2>/dev/null
+
+  # Patch XNUP total_size at xoff + 4 in-place
+  write_u32le "$new_xnup_total" | dd of="$tmpd/blob_new.bin" bs=1 seek=$((xoff + 4)) count=4 conv=notrunc 2>/dev/null
+
+  # Compress blob_new.bin + append dtb.bin
+  gzip -6 -c < "$tmpd/blob_new.bin" > "$tmpd/k_new.bin"
+  cat "$tmpd/dtb.bin" >> "$tmpd/k_new.bin"
+  local new_ksz
+  new_ksz=$(wc -c < "$tmpd/k_new.bin" | tr -d ' ')
+  local new_kpad=$(( (psz - (new_ksz % psz)) % psz ))
+
+  # Patch kernel_size at offset 8 in hdr.bin
+  write_u32le "$new_ksz" | dd of="$tmpd/hdr.bin" bs=1 seek=8 count=4 conv=notrunc 2>/dev/null
+
+  # Assemble dst
+  cat "$tmpd/hdr.bin" "$tmpd/k_new.bin" > "$dst.tmp"
+  [ "$new_kpad" -gt 0 ] && dd if=/dev/zero bs=1 count="$new_kpad" >> "$dst.tmp" 2>/dev/null
+  cat "$tmpd/ramdisk.pages" >> "$dst.tmp"
+  mv -f "$dst.tmp" "$dst"
+  rm -rf "$tmpd"
+  trap - EXIT 2>/dev/null || true
+
+  # Verify patched cmdline round-trip
+  local verify_cmd
+  verify_cmd=$(extract_img_cmdline "$dst") || die "Patched image verification failed"
+  [ "$verify_cmd" = "$new_cmd" ] || die "Patched cmdline mismatch ('$verify_cmd' != '$new_cmd')"
+}
+
+cmd_get_cmdline() {
+  if [ -f "$CMDLINE_CONF" ]; then
+    cat "$CMDLINE_CONF"
+    return 0
+  fi
+  local cur
+  cur=$(extract_img_cmdline "$BOOT_IMG" 2>/dev/null || true)
+  if [ -n "$cur" ]; then
+    printf '%s\n' "$cur"
+  else
+    printf '%s\n' "$DEFAULT_CMDLINE"
+  fi
+}
+
+cmd_set_cmdline() {
+  local val="${1:-}"
+  validate_cmdline "$val"
+  mkdir -p "$BACKUP_DIR"
+  printf '%s\n' "$val" > "$CMDLINE_CONF"
+  echo "Saved boot arguments (${#val}/607 chars): $val"
+}
+
+cmd_reset_cmdline() {
+  rm -f "$CMDLINE_CONF"
+  echo "Reset boot arguments to image default."
+}
+
+cmd_patch_img() {
+  local src="${1:-$BOOT_IMG}" dst="${2:-}" cmd="${3:-}"
+  [ -n "$dst" ] || die "Usage: hakios-dualboot patch-img <src> <dst> <cmdline>"
+  patch_dualboot_img "$src" "$dst" "$cmd"
+  echo "Patched $dst (${#cmd}/607 chars): $cmd"
 }
 
 cmd_install_dsu() {
@@ -115,6 +360,21 @@ cmd_flash_boot_b() {
   [ "$size" -le "$part_bytes" ] || die "Image ($size B) exceeds boot_b ($part_bytes B)"
 
   mkdir -p "$BACKUP_DIR"
+  local flash_img="$img"
+  local patched_tmp=""
+  if [ -f "$CMDLINE_CONF" ]; then
+    local custom_cmd
+    custom_cmd=$(cat "$CMDLINE_CONF" 2>/dev/null || true)
+    if [ -n "$custom_cmd" ]; then
+      patched_tmp="$BACKUP_DIR/boot_b.patched.img"
+      echo "Patching boot arguments (${#custom_cmd}/607 chars): $custom_cmd"
+      patch_dualboot_img "$img" "$patched_tmp" "$custom_cmd"
+      flash_img="$patched_tmp"
+      size=$(wc -c < "$flash_img" | tr -d ' ')
+      [ "$size" -le "$part_bytes" ] || { rm -f "$patched_tmp"; die "Patched image ($size B) exceeds boot_b ($part_bytes B)"; }
+    fi
+  fi
+
   local bak="$BACKUP_DIR/boot_b.orig.img"
   local bak_sz=0
   [ -f "$bak" ] && bak_sz=$(wc -c < "$bak" | tr -d ' ')
@@ -141,12 +401,13 @@ cmd_flash_boot_b() {
     echo "boot_b backup verified (SHA-256: $bak_sha)."
   fi
 
-  echo "Flashing $img ($size bytes) to $BOOT_B_DEV..."
-  dd if="$img" of="$BOOT_B_DEV" bs=4096 conv=fsync || die "dd to boot_b failed"
+  echo "Flashing $flash_img ($size bytes) to $BOOT_B_DEV..."
+  dd if="$flash_img" of="$BOOT_B_DEV" bs=4096 conv=fsync || { rm -f "$patched_tmp"; die "dd to boot_b failed"; }
 
   local src_sha dst_sha
-  src_sha=$(sha256sum "$img" | awk '{print $1}')
+  src_sha=$(sha256sum "$flash_img" | awk '{print $1}')
   dst_sha=$(dd if="$BOOT_B_DEV" bs="$size" count=1 2>/dev/null | sha256sum | awk '{print $1}')
+  rm -f "$patched_tmp"
   [ "$src_sha" = "$dst_sha" ] || die "Readback SHA-256 mismatch ($src_sha != $dst_sha)"
   echo "boot_b flashed and verified (SHA-256: $src_sha)."
 }
@@ -319,10 +580,14 @@ case "${1:-status}" in
   flash-boot-b) cmd_flash_boot_b "${2:-}" ;;
   boot-ios) cmd_boot_ios ;;
   read-log|save-log) cmd_read_log "${2:-}" ;;
+  get-cmdline) cmd_get_cmdline ;;
+  set-cmdline) cmd_set_cmdline "${2:-}" ;;
+  reset-cmdline) cmd_reset_cmdline ;;
+  patch-img) cmd_patch_img "${2:-}" "${3:-}" "${4:-}" ;;
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
     exit 1
     ;;
 esac

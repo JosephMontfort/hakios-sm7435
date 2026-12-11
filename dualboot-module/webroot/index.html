@@ -190,6 +190,103 @@
   }
   code { background: #0c1018; padding: 2px 5px; border-radius: 4px; font-size: 0.76rem; }
   .hint { color: var(--muted); font-size: 0.76rem; margin-top: 10px; }
+
+  .arg-group { margin-bottom: 10px; }
+  .arg-group-label {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    font-weight: 700;
+    margin-bottom: 5px;
+  }
+  .chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
+    border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    font-weight: 600;
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.12s ease;
+  }
+  .chip:active { transform: scale(0.97); }
+  .chip.on {
+    background: rgba(79, 140, 255, 0.16);
+    border-color: rgba(79, 140, 255, 0.55);
+    color: #9ec2ff;
+  }
+  .chip.on.gpu {
+    background: rgba(63, 185, 80, 0.16);
+    border-color: rgba(63, 185, 80, 0.55);
+    color: #7ee787;
+  }
+  .chip .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+    opacity: 0.45;
+  }
+  .chip.on .dot { background: var(--accent); opacity: 1; }
+  .chip.on.gpu .dot { background: var(--ok); opacity: 1; }
+  .chip .rm {
+    margin-left: 2px;
+    color: var(--muted);
+    font-weight: 700;
+    padding: 0 2px;
+    border-radius: 4px;
+  }
+  .chip .rm:hover { color: var(--danger); }
+
+  .add-row {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .add-input {
+    flex: 1;
+    background: #080a0f;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78rem;
+    outline: none;
+  }
+  .add-input:focus { border-color: var(--accent); }
+  .cmdline-box {
+    margin-top: 10px;
+    background: #080a0f;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem;
+    color: #c9d1d9;
+    word-break: break-word;
+    line-height: 1.45;
+  }
+  .cmdline-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 6px;
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
 </style>
 </head>
 <body>
@@ -212,6 +309,26 @@
       <div class="stat"><div class="stat-k">system.apfs</div><div class="stat-v" id="s-sys">...</div></div>
       <div class="stat"><div class="stat-k">dualboot.img</div><div class="stat-v" id="s-img">...</div></div>
       <div class="stat full"><div class="stat-k">DSU Status</div><div class="stat-v" id="s-dsu">...</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>Boot Arguments</span>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="pill" id="cmd-len-pill">0 / 607</span>
+        <button class="btn sec sm" id="btn-cmd-reset" onclick="resetCmdline()">Reset</button>
+      </div>
+    </div>
+    <div id="arg-groups"></div>
+    <div class="add-row">
+      <input class="add-input" id="custom-arg-in" type="text" placeholder="Add custom arg (e.g. adreno_watch or debug=0x8)" onkeydown="if(event.key==='Enter')addCustomArg()">
+      <button class="btn sm" style="padding:7px 13px;font-size:0.85rem;" onclick="addCustomArg()">+</button>
+    </div>
+    <div class="cmdline-box" id="cmdline-preview">Loading...</div>
+    <div class="cmdline-meta">
+      <span id="cmd-save-status">Synced</span>
+      <span>Applied automatically on Flash boot_b</span>
     </div>
   </div>
 
@@ -262,6 +379,251 @@ let pollTimer = null;
 let secTimer = null;
 let startedAt = 0;
 let pendingCmd = null;
+let saveTimer = null;
+
+const ARG_CATALOG = [
+  { group: "Core & System", cls: "", items: [
+    { key: "bootcpu", onVal: "7", offVal: null, def: true },
+    { key: "cpufreq", onVal: "1", offVal: "0", def: true },
+    { key: "ddr", onVal: "2", offVal: null, def: true },
+    { key: "ufs", onVal: "2", offVal: null, def: true },
+    { key: "launchd_unsecure_cache", onVal: "1", offVal: "0", def: true },
+    { key: "cpus", onVal: "1", offVal: null, def: false },
+    { key: "hv_wdt_pet", onVal: "1", offVal: "0", def: false },
+    { key: "debug", onVal: "0x8", offVal: null, def: false },
+    { key: "serial", onVal: "3", offVal: null, def: false },
+    { key: "-v", onVal: null, offVal: null, flag: true, def: false }
+  ]},
+  { group: "Hardware", cls: "", items: [
+    { key: "buttons", onVal: "1", offVal: "0", def: true },
+    { key: "battery", onVal: "1", offVal: "0", def: true },
+    { key: "adsp", onVal: "1", offVal: "0", def: true },
+    { key: "touchscreen", onVal: "1", offVal: "0", def: true },
+    { key: "sensors", onVal: "1", offVal: "0", def: false },
+    { key: "backlight", onVal: "1", offVal: "0", def: false }
+  ]},
+  { group: "GPU & Metal (Adreno 710)", cls: "gpu", items: [
+    { key: "gpu", onVal: "1", offVal: "0", def: false },
+    { key: "metal", onVal: "1", offVal: "0", def: false },
+    { key: "metal_gmem", onVal: "1", offVal: "0", def: false },
+    { key: "metal_gmem_binning", onVal: "1", offVal: "0", def: false },
+    { key: "gpu_log", onVal: "1", offVal: "0", def: false },
+    { key: "gpu_recover", onVal: "1", offVal: "0", def: false },
+    { key: "gpu_private", onVal: "1", offVal: "0", def: false }
+  ]}
+];
+
+let argState = {};
+let customArgs = [];
+
+function parseCmdlineToState(str) {
+  const tokens = (str || "").trim().split(/\s+/).filter(Boolean);
+  const tokenMap = {};
+  for (const t of tokens) {
+    const eq = t.indexOf("=");
+    if (eq > 0) tokenMap[t.slice(0, eq)] = t.slice(eq + 1);
+    else tokenMap[t] = true;
+  }
+
+  argState = {};
+  const known = new Set();
+  for (const g of ARG_CATALOG) {
+    for (const it of g.items) {
+      known.add(it.key);
+      if (Object.prototype.hasOwnProperty.call(tokenMap, it.key)) {
+        const v = tokenMap[it.key];
+        if (it.flag) {
+          argState[it.key] = { active: true, val: null };
+        } else {
+          const active = v !== "0";
+          argState[it.key] = { active, val: v };
+        }
+      } else {
+        argState[it.key] = { active: false, val: it.offVal || it.onVal };
+      }
+    }
+  }
+
+  customArgs = [];
+  for (const t of tokens) {
+    const eq = t.indexOf("=");
+    const k = eq > 0 ? t.slice(0, eq) : t;
+    const v = eq > 0 ? t.slice(eq + 1) : "1";
+    if (!known.has(k)) {
+      customArgs.push({ key: k, onVal: v === "0" ? "1" : v, active: v !== "0", emitOff: true });
+    }
+  }
+}
+
+function buildCmdline() {
+  const out = [];
+  for (const g of ARG_CATALOG) {
+    for (const it of g.items) {
+      const st = argState[it.key];
+      if (!st) continue;
+      if (it.flag) {
+        if (st.active) out.push(it.key);
+      } else if (st.active) {
+        out.push(it.key + "=" + (st.val || it.onVal));
+      } else if (it.def && it.offVal !== null) {
+        out.push(it.key + "=" + it.offVal);
+      }
+    }
+  }
+  for (const c of customArgs) {
+    if (c.active) out.push(c.key + "=" + c.onVal);
+    else if (c.emitOff) out.push(c.key + "=0");
+  }
+  return out.join(" ");
+}
+
+function renderArgs() {
+  const root = document.getElementById("arg-groups");
+  root.innerHTML = "";
+  for (const g of ARG_CATALOG) {
+    const grp = document.createElement("div");
+    grp.className = "arg-group";
+    const lbl = document.createElement("div");
+    lbl.className = "arg-group-label";
+    lbl.textContent = g.group;
+    grp.appendChild(lbl);
+
+    const wrap = document.createElement("div");
+    wrap.className = "chip-wrap";
+    for (const it of g.items) {
+      const st = argState[it.key] || { active: false, val: it.onVal };
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (st.active ? " on" : "") + (g.cls ? " " + g.cls : "");
+      const label = it.flag ? it.key : it.key + "=" + (st.active ? (st.val || it.onVal) : (it.offVal !== null ? it.offVal : it.onVal));
+      chip.innerHTML = '<span class="dot"></span><span></span>';
+      chip.querySelector("span:last-child").textContent = label;
+      chip.onclick = () => toggleCatalogArg(it);
+      wrap.appendChild(chip);
+    }
+    grp.appendChild(wrap);
+    root.appendChild(grp);
+  }
+
+  if (customArgs.length > 0) {
+    const grp = document.createElement("div");
+    grp.className = "arg-group";
+    const lbl = document.createElement("div");
+    lbl.className = "arg-group-label";
+    lbl.textContent = "Custom";
+    grp.appendChild(lbl);
+
+    const wrap = document.createElement("div");
+    wrap.className = "chip-wrap";
+    customArgs.forEach((c, idx) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (c.active ? " on" : "");
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      const txt = document.createElement("span");
+      txt.textContent = c.key + "=" + (c.active ? c.onVal : "0");
+      const rm = document.createElement("span");
+      rm.className = "rm";
+      rm.textContent = "×";
+      rm.onclick = (e) => {
+        e.stopPropagation();
+        customArgs.splice(idx, 1);
+        onArgsChanged();
+      };
+      chip.appendChild(dot);
+      chip.appendChild(txt);
+      chip.appendChild(rm);
+      chip.onclick = () => {
+        c.active = !c.active;
+        onArgsChanged();
+      };
+      wrap.appendChild(chip);
+    });
+    grp.appendChild(wrap);
+    root.appendChild(grp);
+  }
+
+  updateCmdPreview();
+}
+
+function updateCmdPreview() {
+  const cmd = buildCmdline();
+  document.getElementById("cmdline-preview").textContent = cmd || "(empty)";
+  const pill = document.getElementById("cmd-len-pill");
+  pill.textContent = cmd.length + " / 607";
+  pill.className = "pill " + (cmd.length > 607 ? "err" : (cmd.length > 520 ? "warn" : "ok"));
+}
+
+function toggleCatalogArg(it) {
+  const st = argState[it.key];
+  st.active = !st.active;
+  if (st.active && !it.flag && (!st.val || st.val === "0")) {
+    st.val = it.onVal;
+  }
+  onArgsChanged();
+}
+
+function addCustomArg() {
+  const inp = document.getElementById("custom-arg-in");
+  const raw = (inp.value || "").trim().replace(/\s+/g, "");
+  if (!raw) return;
+  const eq = raw.indexOf("=");
+  const key = eq > 0 ? raw.slice(0, eq) : raw;
+  const val = eq > 0 ? raw.slice(eq + 1) : "1";
+  if (!key) return;
+
+  for (const g of ARG_CATALOG) {
+    const hit = g.items.find((x) => x.key === key);
+    if (hit) {
+      argState[key] = { active: val !== "0", val: hit.flag ? null : val };
+      inp.value = "";
+      onArgsChanged();
+      return;
+    }
+  }
+  const existing = customArgs.find((c) => c.key === key);
+  if (existing) {
+    existing.onVal = val === "0" ? "1" : val;
+    existing.active = val !== "0";
+  } else {
+    customArgs.push({ key, onVal: val === "0" ? "1" : val, active: val !== "0", emitOff: true });
+  }
+  inp.value = "";
+  onArgsChanged();
+}
+
+function onArgsChanged() {
+  renderArgs();
+  const cmd = buildCmdline();
+  const st = document.getElementById("cmd-save-status");
+  if (cmd.length > 607) {
+    st.textContent = "Too long (>607 chars)";
+    return;
+  }
+  st.textContent = "Saving...";
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const safe = cmd.replace(/'/g, "'\\''");
+    const r = await execShell(BIN + " set-cmdline '" + safe + "'");
+    st.textContent = r.errno === 0 ? "Saved" : ("Save failed: " + (r.stderr || r.stdout).trim());
+  }, 250);
+}
+
+async function loadCmdline() {
+  const r = await execShell(BIN + " get-cmdline");
+  const cmd = r.errno === 0 && r.stdout.trim()
+    ? r.stdout.trim()
+    : "bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 ufs=2";
+  parseCmdlineToState(cmd);
+  renderArgs();
+  document.getElementById("cmd-save-status").textContent = r.errno === 0 ? "Synced" : "Default";
+}
+
+async function resetCmdline() {
+  await execShell(BIN + " reset-cmdline");
+  await loadCmdline();
+}
 
 function execShell(cmd) {
   return new Promise((resolve) => {
@@ -448,6 +810,7 @@ function copyLog() {
 function clearLog() { setLog("Ready."); }
 
 refresh();
+loadCmdline();
 pollOnce();
 </script>
 </body>
