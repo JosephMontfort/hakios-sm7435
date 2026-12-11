@@ -759,6 +759,9 @@ async function pollOnce() {
     setBusy(true);
     setBadge(meta.pct ? "Running " + meta.pct : "Running...", "");
     setProgress(meta.pct || "", true);
+    if (!pollTimer) {
+      pollTimer = setInterval(pollOnce, 500);
+    }
   } else if (meta.state === "done") {
     stopTimers();
     setBusy(false);
