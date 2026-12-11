@@ -5,7 +5,7 @@ set -u
 ESSENTIALS="/storage/emulated/0/Download/hackios-xnu-kernel-essentials-27"
 SYS_IMG="${SYS_IMG:-$ESSENTIALS/userland/system.apfs}"
 BOOT_IMG="${BOOT_IMG:-$ESSENTIALS/garnet-ios27-dualboot.img}"
-LOG_OUT="${LOG_OUT:-/storage/emulated/0/Download/garnet-ios27-dualboot-log.txt}"
+LOG_DIR="/storage/emulated/0/Download"
 BACKUP_DIR="/data/adb/hakios-dualboot"
 TASK_PID="$BACKUP_DIR/task.pid"
 TASK_RC="$BACKUP_DIR/task.rc"
@@ -46,7 +46,9 @@ cmd_status() {
   [ -s "$BACKUP_DIR/boot_b.orig.img" ] && bak_ok=$(wc -c < "$BACKUP_DIR/boot_b.orig.img" | tr -d ' ') || bak_ok="missing"
   boot_b_hdr=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
   [ -n "$boot_b_hdr" ] || boot_b_hdr="unknown"
-  [ -s "$LOG_OUT" ] && log_sz=$(wc -c < "$LOG_OUT" | tr -d ' ') || log_sz="0"
+  local latest_log
+  latest_log=$(ls -t "$LOG_DIR"/garnet-ios27-dualboot-log*.txt 2>/dev/null | head -n 1 || true)
+  [ -n "$latest_log" ] && [ -s "$latest_log" ] && log_sz=$(wc -c < "$latest_log" | tr -d ' ') || log_sz="0"
   echo "device=$dev"
   echo "slot=$slot"
   echo "dsu=$dsu_st"
@@ -170,7 +172,9 @@ cmd_boot_ios() {
 }
 
 cmd_read_log() {
-  local out="${1:-$LOG_OUT}"
+  local ts out
+  ts=$(date +%Y%m%d-%H%M%S)
+  out="${1:-${LOG_OUT:-$LOG_DIR/garnet-ios27-dualboot-log-$ts.txt}}"
   local meta=""
   for f in /metadata/gsi/dsu/*/lp_metadata; do
     [ -f "$f" ] && { meta="$f"; break; }
@@ -243,9 +247,19 @@ cmd_read_log() {
     echo "userdata_gsi log is currently empty (no iOS dual-boot log written yet)."
     return 0
   fi
-  echo "Saved dual-boot log to $out ($(wc -c < "$out" | tr -d ' ') bytes):"
-  echo "----------------------------------------"
-  cat "$out"
+  local sz kib tl_us uptime_s dur=""
+  sz=$(wc -c < "$out" | tr -d ' ')
+  kib=$(awk -v s="$sz" 'BEGIN { printf "%.1f", s / 1024 }')
+  tl_us=$(grep -oE 'tl: b at [0-9]+' "$out" | tail -n 1 | awk '{print $4}' || true)
+  if [ -n "$tl_us" ]; then
+    dur=$(awk -v us="$tl_us" 'BEGIN { printf "%.2fs", us / 1000000 }')
+  else
+    uptime_s=$(grep -oE '^\[ *[0-9]+\.[0-9]+\]:' "$out" | tail -n 1 | tr -cd '0-9.' || true)
+    [ -n "$uptime_s" ] && dur="${uptime_s}s"
+  fi
+  echo "Saved log: $out"
+  echo "Size: $sz bytes ($kib KiB)"
+  [ -n "$dur" ] && echo "Boot duration: $dur"
 }
 
 is_task_running() {
@@ -258,7 +272,7 @@ is_task_running() {
 cmd_start_bg() {
   local sub="${1:-}"
   case "$sub" in
-    install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log) ;;
+    install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log|save-log) ;;
     *) die "Unsupported background command: $sub" ;;
   esac
   if is_task_running; then
@@ -304,11 +318,11 @@ case "${1:-status}" in
   wipe-dsu) cmd_wipe_dsu ;;
   flash-boot-b) cmd_flash_boot_b "${2:-}" ;;
   boot-ios) cmd_boot_ios ;;
-  read-log) cmd_read_log "${2:-}" ;;
+  read-log|save-log) cmd_read_log "${2:-}" ;;
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|start-bg|poll-bg}"
     exit 1
     ;;
 esac

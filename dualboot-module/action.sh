@@ -10,7 +10,7 @@ echo "=========================================="
 echo "------------------------------------------"
 echo "Volume Up   : Boot iOS 27 (Switch to Slot B)"
 echo "Volume Down : Setup / Update DSU + Flash boot_b"
-echo "Wait 8s     : Read last iOS boot log & exit"
+echo "Wait 8s     : Save last iOS boot log & exit"
 echo "Return to Android: Vol Down + Power -> fastboot set_active a && fastboot reboot"
 echo "------------------------------------------"
 
@@ -37,7 +37,7 @@ case "$choice" in
     echo ">> Done! Tap WebUI or Action -> Vol Up to reboot into iOS."
     ;;
   *)
-    echo ">> No key pressed. Checking persistent dual-boot log..."
-    "$BIN" read-log 2>/dev/null || true
+    echo ">> No key pressed. Saving persistent dual-boot log..."
+    "$BIN" save-log 2>/dev/null || true
     ;;
 esac

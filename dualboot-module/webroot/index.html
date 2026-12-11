@@ -220,7 +220,7 @@
     <button class="btn sec" data-act="install-dsu" onclick="startTask('install-dsu')">1. Install / Update system.apfs in DSU</button>
     <button class="btn sec" data-act="flash-boot-b" onclick="startTask('flash-boot-b')">2. Backup &amp; Flash Dual-Boot Image to boot_b</button>
     <button class="btn" data-act="boot-ios" onclick="askConfirm('boot-ios', 'Switch active slot to _b and reboot into iOS 27? To return to Android later: hold Vol Down + Power for Fastboot and run fastboot set_active a && fastboot reboot.')">3. Switch to Slot B &amp; Reboot into iOS 27</button>
-    <button class="btn sec" data-act="read-log" onclick="startTask('read-log')">4. Read Persistent iOS Boot Log</button>
+    <button class="btn sec" data-act="save-log" onclick="startTask('save-log')">4. Save Log</button>
     <button class="btn warn" data-act="wipe-dsu" onclick="askConfirm('wipe-dsu', 'Wipe DSU system_gsi and userdata_gsi from userdata?')">Wipe DSU Allocation</button>
 
     <div class="confirm-bar" id="confirm-bar">
