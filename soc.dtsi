@@ -41,6 +41,18 @@
 		wifi-stream = <0x04c0 0x1>;     // qcom,icnss@22800000: iommus = <&apps_smmu 0x4c0 1>
 	};
 
+	// IPA v5.2 (qcom,ipa-hw-ver = <0x17> at 0x03e00000; qcom,ipa-cfg-offset = <0x140000>).
+	ipa {
+		version = <52>;                 // IPA v5.2 (0 = default v4.11)
+		regs = <0x03f40000>;            // ipa-base (0x03e00000) + qcom,ipa-cfg-offset (0x140000)
+		sram = <0x03f50000>;            // regs + 0x10000
+		gsi-base = <0x03e04000>;        // reg "gsi-base"
+		fw-memory = <0x89e10000>;       // reserved-memory ipa_gsi_region@89e10000 (0xa000 B)
+		fw-name = "ipa_fws";            // qcom,ipa@3e00000 firmware-names
+		streams = <0x4a0 0x4a2>;        // ipa_smmu_ap, ipa_smmu_uc
+		smem-size = <0xb000>;           // qcom,ipa-q6-smem-size
+	};
+
 	// The low-power audio subsystem's blocks on the microphones' path.
 	// Only lpi and lpi-slew are verified from live_fdt.dts; remaining offsets await parrot-audio.dtsi / pinctrl-lpi.c.
 	// lpass {

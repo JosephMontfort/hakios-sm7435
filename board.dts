@@ -127,6 +127,7 @@
 	modem {
 		memory = <0x8bc00000>;
 		memory_size = <0x0e600000>;
+		pas_id = <4>;
 	};
 
 	// The loader under Mu-Silicium UEFI (verified in xnuloader/loader.c & garnetPkg APRIORI.inc).
