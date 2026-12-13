@@ -24,4 +24,17 @@ pull fw-haptic /vendor/firmware/aw8697_haptic.bin
 pull fw-modem /vendor/firmware_mnt/image/modem.mdt $(for i in $(seq -w 0 28); do echo /vendor/firmware_mnt/image/modem.b$i; done)
 mkdir -p fw-modem/image && adb pull /vendor/firmware_mnt/image fw-modem/ >/dev/null 2>&1 || true
 
+# Wi-Fi: the WPSS DSP's signed image, which on this phone lives under the radio's own prefix
+# (remoteproc-wpss, firmware-name "adrastea/wpss.mdt") and not at the top of image/ as on the
+# first phone: wpss.mdt and every segment beside it, the board data the firmware is sent (the
+# phone picks one of the bdwlan.* matrix by board id: bdwlan.102 here) and the regulatory
+# database. Names are kept as they are on the phone; userland/build.sh installs them as fw/.
+pull fw-wifi /vendor/firmware_mnt/image/adrastea/wpss.mdt /vendor/firmware_mnt/image/adrastea/wpss.b00 \
+	/vendor/firmware_mnt/image/adrastea/wpss.b01 /vendor/firmware_mnt/image/adrastea/wpss.b02 \
+	/vendor/firmware_mnt/image/adrastea/wpss.b03 /vendor/firmware_mnt/image/adrastea/wpss.b04 \
+	/vendor/firmware_mnt/image/adrastea/wpss.b05 /vendor/firmware_mnt/image/adrastea/wpss.b06 \
+	/vendor/firmware_mnt/image/adrastea/wpss.b07 /vendor/firmware_mnt/image/adrastea/wpss.b08 \
+	/vendor/firmware_mnt/image/adrastea/wpss.b09 /vendor/firmware_mnt/image/adrastea/wpss.b10 \
+	/vendor/firmware_mnt/image/adrastea/bdwlan.102 /vendor/firmware_mnt/image/adrastea/regdb.bin
+
 echo "pull-firmware.sh: done"

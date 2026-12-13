@@ -38,6 +38,7 @@
 	smmu {
 		apps = <0x15000000>;            // apps_smmu
 		audio-stream = <0x1801 0x0>;    // qcom,msm-audio-ion: iommus
+		wifi-stream = <0x04c0 0x0>;     // qcom,icnss@22800000: iommus = <&apps_smmu 0x4c0 1>
 	};
 
 	// The low-power audio subsystem's blocks on the microphones' path.
