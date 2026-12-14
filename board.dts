@@ -105,9 +105,10 @@
 	//   remoteproc-wpss qcom,parrot-wpss-pas, firmware-name "adrastea/wpss.mdt", cx/mx 384 uV
 	//   smmu iommus = <&apps_smmu 0x4c0 1>   the radio's DMA stream
 	// Those numbers are the ones board/wifi.c already uses for the first phone; the DSP memory,
-	// the register window and the streams are this phone's. No enable pin: the WPSS asks the AOP
-	// for the radio's rails itself (PM6450 L14/L11, PM6150L L1/L10/L11 under vdd-1.3-rfa,
-	// vdd-1.8-xo, vdd-3.3-ch0/ch1, vdd-cx-mx of the icnss node), so the board names no RPMh rail.
+	// the register window and the streams are this phone's. No enable pin. Unlike a WCN6750, this
+	// radio is an adrastea: the host switches its five rails (PM6450 L11/L14, PM6150L L1/L10/L11 at
+	// 752/1304/1800/3312/3312 mV) in board/wifi.c's hakios_wifi_radio_rails(), so the board names
+	// no RPMh rail.
 	// Bring it up on hardware with wifi_step=5 first, then wifi=1 (Documentation/boot-args.md).
 	wifi {
 		radio_model = <0>;
@@ -115,7 +116,9 @@
 		dsp_memory_size = <0x01900000>;
 		radio_registers = <0x22800000>;
 		radio_window = <0x00800000>;
-		board_data = "bdwlan.102";
+		// The radio is an adrastea (WCN3990-class), not a WCN6750: Xiaomi's own board data for the
+		// phone's region (IN -> bd_n16i.bin), and the firmware's regulatory database.
+		board_data = "bd_n16i.bin";
 		regdb = "regdb.bin";
 	};
 

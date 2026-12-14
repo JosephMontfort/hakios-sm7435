@@ -35,6 +35,7 @@ pull fw-wifi /vendor/firmware_mnt/image/adrastea/wpss.mdt /vendor/firmware_mnt/i
 	/vendor/firmware_mnt/image/adrastea/wpss.b05 /vendor/firmware_mnt/image/adrastea/wpss.b06 \
 	/vendor/firmware_mnt/image/adrastea/wpss.b07 /vendor/firmware_mnt/image/adrastea/wpss.b08 \
 	/vendor/firmware_mnt/image/adrastea/wpss.b09 /vendor/firmware_mnt/image/adrastea/wpss.b10 \
-	/vendor/firmware_mnt/image/adrastea/bdwlan.102 /vendor/firmware_mnt/image/adrastea/regdb.bin
+	/vendor/firmware_mnt/image/adrastea/bdwlan.102 /vendor/firmware_mnt/image/adrastea/bd_n16i.bin \
+	/vendor/firmware_mnt/image/adrastea/regdb.bin
 
 echo "pull-firmware.sh: done"
