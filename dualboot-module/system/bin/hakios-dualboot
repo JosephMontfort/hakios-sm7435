@@ -8,7 +8,8 @@ BOOT_IMG="${BOOT_IMG:-$ESSENTIALS/garnet-ios27-dualboot.img}"
 LOG_DIR="/storage/emulated/0/Download"
 BACKUP_DIR="/data/adb/hakios-dualboot"
 CMDLINE_CONF="$BACKUP_DIR/cmdline.conf"
-DEFAULT_CMDLINE="cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 gpu_recover=1 ufs=2 metal_pm4=4 metal_pm4_words=4096 metal_targets=1 fb_map=1"
+PERSIST_CONF="$BACKUP_DIR/persist.conf"
+DEFAULT_CMDLINE="cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 gpu_recover=1 ufs=2 metal_pm4=4 metal_pm4_words=4096 metal_targets=1"
 TASK_PID="$BACKUP_DIR/task.pid"
 TASK_RC="$BACKUP_DIR/task.rc"
 TASK_LOG="$BACKUP_DIR/task.log"
@@ -38,6 +39,67 @@ check_slot_a() {
   [ "$slot" = "_a" ] || die "Active slot is '$slot' (expected '_a'). Refusing to touch boot_b."
 }
 
+# ---- iOS data persistence (off unless switched on in the web UI) ----
+conf_get() {
+  sed -n "s/^$1=//p" "$PERSIST_CONF" 2>/dev/null | head -n 1
+}
+
+conf_set() {
+  mkdir -p "$BACKUP_DIR"
+  { grep -v "^$1=" "$PERSIST_CONF" 2>/dev/null; echo "$1=$2"; } > "$PERSIST_CONF.tmp"
+  mv -f "$PERSIST_CONF.tmp" "$PERSIST_CONF"
+}
+
+persist_get() {
+  [ "$(conf_get persist)" = 1 ] && echo 1 || echo 0
+}
+
+userdata_gb_get() {
+  local g
+  g=$(conf_get userdata_gb)
+  case "$g" in
+    [1-9]|1[0-6]) echo "$g" ;;
+    *) echo 4 ;;
+  esac
+}
+
+# the persistence boot arguments taken out of $1 (only the toggle decides them)
+strip_persist() {
+  local out="" tok
+  set -f
+  for tok in $1; do
+    case "$tok" in
+      ufs_write=*|var_store=*) ;;
+      *) out="$out${out:+ }$tok" ;;
+    esac
+  done
+  set +f
+  printf '%s' "$out"
+}
+
+apply_persist() {
+  local out
+  out=$(strip_persist "$1")
+  [ "$(persist_get)" = 1 ] && out="$out ufs_write=1 var_store=1"
+  printf '%s' "$out"
+}
+
+cmd_get_persist() {
+  echo "persist=$(persist_get)"
+  echo "userdata_gb=$(userdata_gb_get)"
+  echo "installed_userdata_mb=$(conf_get installed_userdata_mb)"
+}
+
+cmd_set_persist() {
+  local on="${1:-}" gb="${2:-}"
+  case "$on" in 0|1) ;; *) die "Usage: hakios-dualboot set-persist <0|1> [1-16 GB]" ;; esac
+  if [ -n "$gb" ]; then
+    case "$gb" in [1-9]|1[0-6]) conf_set userdata_gb "$gb" ;; *) die "Size must be 1 to 16 (GB)" ;; esac
+  fi
+  conf_set persist "$on"
+  echo "Persistence: $([ "$on" = 1 ] && echo "ON ($(userdata_gb_get) GB)" || echo OFF)"
+}
+
 cmd_status() {
   local slot dev dsu_st sys_sz boot_ok bak_ok boot_b_hdr log_sz
   slot=$(getprop ro.boot.slot_suffix)
@@ -60,6 +122,7 @@ cmd_status() {
   echo "boot_b_magic=$boot_b_hdr"
   echo "log_size=$log_sz"
   echo "bootctl=${BOOTCTL:-missing}"
+  cmd_get_persist
 }
 
 validate_cmdline() {
@@ -273,20 +336,22 @@ patch_dualboot_img() {
 
 cmd_get_cmdline() {
   if [ -f "$CMDLINE_CONF" ]; then
-    cat "$CMDLINE_CONF"
+    strip_persist "$(cat "$CMDLINE_CONF")"
+    echo
     return 0
   fi
   local cur
   cur=$(extract_img_cmdline "$BOOT_IMG" 2>/dev/null || true)
   if [ -n "$cur" ]; then
-    printf '%s\n' "$cur"
+    printf '%s\n' "$(strip_persist "$cur")"
   else
     printf '%s\n' "$DEFAULT_CMDLINE"
   fi
 }
 
 cmd_set_cmdline() {
-  local val="${1:-}"
+  local val
+  val=$(strip_persist "${1:-}")
   validate_cmdline "$val"
   mkdir -p "$BACKUP_DIR"
   printf '%s\n' "$val" > "$CMDLINE_CONF"
@@ -316,8 +381,14 @@ cmd_install_dsu() {
   awk -v s="$size" 'BEGIN { exit (s % 4096 == 0 ? 0 : 1) }' || die "system.apfs size ($size) is not 4096-byte aligned"
 
   avail_kb=$(df -Pk /data | awk 'NR==2 {print $4}')
-  need_kb=$(awk -v s="$size" 'BEGIN { printf "%.0f", (s / 1024) + 2097152 }')
+  # userdata_gsi: 64 MiB (the iOS log only) with persistence off; with it on, the size chosen in the web UI
+  # (its first 64 MiB the log, the rest iOS /private/var)
+  local ud_mb=64 ud_bytes
+  [ "$(persist_get)" = 1 ] && ud_mb=$(($(userdata_gb_get) * 1024))
+  ud_bytes=$(awk -v m="$ud_mb" 'BEGIN { printf "%.0f", m * 1048576 }')
+  need_kb=$(awk -v s="$size" -v m="$ud_mb" 'BEGIN { printf "%.0f", (s / 1024) + m * 1024 + 1048576 }')
   awk -v a="${avail_kb:-0}" -v n="$need_kb" 'BEGIN { exit (a >= n ? 0 : 1) }' || die "Insufficient /data free space (${avail_kb} KiB < ${need_kb} KiB)"
+  echo "Persistence: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF); DSU userdata: ${ud_mb} MB"
 
   if "$GSI_TOOL" status 2>/dev/null | grep -qE "installed|running"; then
     echo "Wiping existing DSU allocation..."
@@ -326,7 +397,7 @@ cmd_install_dsu() {
   fi
 
   echo "Installing $img ($size bytes) into DSU via pipe (1-3 min)..."
-  if ! cat "$img" | "$GSI_TOOL" install --gsi-size "$size" --userdata-size 8388608 --no-reboot; then
+  if ! cat "$img" | "$GSI_TOOL" install --gsi-size "$size" --userdata-size "$ud_bytes" --no-reboot; then
     echo "Install failed; cleaning up..."
     "$GSI_TOOL" cancel >/dev/null 2>&1 || true
     "$GSI_TOOL" wipe >/dev/null 2>&1 || true
@@ -334,6 +405,7 @@ cmd_install_dsu() {
   fi
 
   "$GSI_TOOL" disable || die "gsi_tool disable failed"
+  conf_set installed_userdata_mb "$ud_mb"
   echo "DSU installed and disabled for Android boots:"
   "$GSI_TOOL" status
 }
@@ -342,6 +414,7 @@ cmd_wipe_dsu() {
   [ -x "$GSI_TOOL" ] || die "gsi_tool not found"
   "$GSI_TOOL" disable >/dev/null 2>&1 || true
   "$GSI_TOOL" wipe || die "gsi_tool wipe failed"
+  conf_set installed_userdata_mb ""
   echo "DSU wiped."
 }
 
@@ -362,18 +435,26 @@ cmd_flash_boot_b() {
   mkdir -p "$BACKUP_DIR"
   local flash_img="$img"
   local patched_tmp=""
+  local base="" eff="" saved=0
   if [ -f "$CMDLINE_CONF" ]; then
-    local custom_cmd
-    custom_cmd=$(cat "$CMDLINE_CONF" 2>/dev/null || true)
-    if [ -n "$custom_cmd" ]; then
+    base=$(cat "$CMDLINE_CONF" 2>/dev/null || true)
+    [ -n "$base" ] && saved=1
+  fi
+  [ -n "$base" ] || base=$(extract_img_cmdline "$img" 2>/dev/null || true)
+  if [ -n "$base" ]; then
+    eff=$(apply_persist "$base")
+    if [ "$saved" = 1 ] || [ "$eff" != "$base" ]; then
       patched_tmp="$BACKUP_DIR/boot_b.patched.img"
-      echo "Patching boot arguments (${#custom_cmd}/607 chars): $custom_cmd"
-      patch_dualboot_img "$img" "$patched_tmp" "$custom_cmd"
+      echo "Patching boot arguments (${#eff}/607 chars): $eff"
+      patch_dualboot_img "$img" "$patched_tmp" "$eff"
       flash_img="$patched_tmp"
       size=$(wc -c < "$flash_img" | tr -d ' ')
       [ "$size" -le "$part_bytes" ] || { rm -f "$patched_tmp"; die "Patched image ($size B) exceeds boot_b ($part_bytes B)"; }
     fi
+  elif [ "$(persist_get)" = 1 ]; then
+    die "The image's boot arguments cannot be read, so persistence cannot be added. Save the boot arguments once in the web UI, then flash again."
   fi
+  echo "Persistence in this boot image: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF)"
 
   local bak="$BACKUP_DIR/boot_b.orig.img"
   local bak_sz=0
@@ -425,6 +506,12 @@ cmd_boot_ios() {
   magic=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null)
   [ "$magic" = "ANDROID!" ] || die "boot_b does not contain a valid boot image. Run Flash boot_b first."
 
+  local have
+  have=$(conf_get installed_userdata_mb)
+  if [ "$(persist_get)" = 1 ] && [ "${have:-0}" -lt 128 ]; then
+    echo "WARNING: persistence is ON but the DSU was installed without room for it. Run Install DSU again."
+  fi
+
   echo "Switching active slot to _b (iOS 27) and rebooting..."
   echo "To return to Android later: hold Vol Down + Power -> fastboot set_active a && fastboot reboot"
   "$BOOTCTL" set-active-boot-slot 1 || die "bootctl set-active-boot-slot 1 failed"
@@ -474,18 +561,34 @@ cmd_read_log() {
     }') || die "Failed to parse userdata_gsi extents from $meta"
 
   : > "$out.raw" || die "Cannot write $out.raw"
-  local old_ifs="$IFS"
+  local old_ifs="$IFS" left=0
   IFS='
 '
+  # userdata_gsi of 128 MiB or more: the log is its first 64 MiB, the rest is iOS /private/var
   for line in $extents; do
-    local sec cnt skip_blk cnt_blk
+    left=$((left + ${line##* } / 8))
+  done
+  [ "$left" -ge 32768 ] && left=16384
+  for line in $extents; do
+    local sec cnt skip_blk cnt_blk n
     sec=${line%% *}
     cnt=${line##* }
     skip_blk=$((sec / 8))
     cnt_blk=$((cnt / 8))
-    [ "$cnt_blk" -gt 0 ] || continue
-    dd if="$USERDATA_DEV" bs=4096 skip="$skip_blk" count="$cnt_blk" 2>/dev/null >> "$out.raw"
+    while [ "$cnt_blk" -gt 0 ] && [ "$left" -gt 0 ]; do
+      n=256
+      [ "$n" -gt "$cnt_blk" ] && n=$cnt_blk
+      [ "$n" -gt "$left" ] && n=$left
+      dd if="$USERDATA_DEV" bs=4096 skip="$skip_blk" count="$n" of="$out.chunk" 2>/dev/null
+      cat "$out.chunk" >> "$out.raw"
+      skip_blk=$((skip_blk + n))
+      cnt_blk=$((cnt_blk - n))
+      left=$((left - n))
+      # an all-zero last block: the log ended in this chunk
+      [ "$(tail -c 4096 "$out.chunk" | tr -d '\0' | wc -c)" -eq 0 ] && left=0
+    done
   done
+  rm -f "$out.chunk"
   IFS="$old_ifs"
 
   # Extract ASCII log up to the trailing >=64-NUL padding (preserving log across embedded NULs in binary tails).
@@ -589,6 +692,8 @@ case "${1:-status}" in
   flash-boot-b) cmd_flash_boot_b "${2:-}" ;;
   boot-ios) cmd_boot_ios ;;
   read-log|save-log) cmd_read_log "${2:-}" ;;
+  get-persist) cmd_get_persist ;;
+  set-persist) cmd_set_persist "${2:-}" "${3:-}" ;;
   get-cmdline) cmd_get_cmdline ;;
   set-cmdline) cmd_set_cmdline "${2:-}" ;;
   reset-cmdline) cmd_reset_cmdline ;;
@@ -596,7 +701,7 @@ case "${1:-status}" in
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
     exit 1
     ;;
 esac

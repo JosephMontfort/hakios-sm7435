@@ -314,6 +314,26 @@
 
   <div class="card">
     <div class="card-title">
+      <span>iOS Data Persistence</span>
+      <span class="pill" id="persist-pill">?</span>
+    </div>
+    <label style="display:flex;gap:10px;align-items:center;cursor:pointer;">
+      <input type="checkbox" id="persist-on" style="width:18px;height:18px;" onchange="savePersist()">
+      <span>Keep iOS data and shader cache across reboots</span>
+    </label>
+    <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+      <span style="font-size:0.85rem;">DSU userdata size</span>
+      <select id="persist-gb" class="add-input" style="flex:0 0 auto;width:auto;" onchange="savePersist()">
+        <option value="1">1 GB</option><option value="2">2 GB</option><option value="4">4 GB</option>
+        <option value="8">8 GB</option><option value="16">16 GB</option>
+      </select>
+    </div>
+    <div class="hint" id="persist-note"></div>
+    <div class="hint">On: iOS writes into the DSU's own area of your Android userdata partition. Back up first. Off: only the boot log is written. After changing this, run <b>step 1</b> (only needed for a new size; it resets iOS data) and <b>step 2</b>.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
       <span>Boot Arguments</span>
       <div style="display:flex;gap:6px;align-items:center;">
         <span class="pill" id="cmd-len-pill">0 / 607</span>
@@ -617,6 +637,30 @@ function onArgsChanged() {
   }, 250);
 }
 
+async function loadPersist() {
+  const r = await execShell(BIN + " get-persist");
+  const m = {};
+  r.stdout.trim().split("\n").forEach(l => { const i = l.indexOf("="); if (i > 0) m[l.slice(0, i)] = l.slice(i + 1); });
+  const on = m.persist === "1", gb = m.userdata_gb || "4", have = parseInt(m.installed_userdata_mb || "0", 10);
+  document.getElementById("persist-on").checked = on;
+  const sel = document.getElementById("persist-gb");
+  sel.value = gb;
+  if (sel.selectedIndex < 0) { sel.add(new Option(gb + " GB", gb)); sel.value = gb; }
+  sel.disabled = !on;
+  const pill = document.getElementById("persist-pill");
+  pill.textContent = on ? "On" : "Off";
+  pill.className = "pill " + (on ? "ok" : "");
+  document.getElementById("persist-note").textContent =
+    on && have !== parseInt(gb, 10) * 1024 ? "The DSU is not installed with this size yet: run step 1, then step 2." : "";
+}
+
+async function savePersist() {
+  const on = document.getElementById("persist-on").checked ? 1 : 0;
+  const r = await execShell(BIN + " set-persist " + on + " " + document.getElementById("persist-gb").value);
+  if (r.errno !== 0) setLog((r.stderr || r.stdout).trim());
+  await loadPersist();
+}
+
 async function loadCmdline() {
   const r = await execShell(BIN + " get-cmdline");
   const cmd = r.errno === 0 && r.stdout.trim()
@@ -630,6 +674,7 @@ async function loadCmdline() {
 async function resetCmdline() {
   await execShell(BIN + " reset-cmdline");
   await loadCmdline();
+  await loadPersist();
 }
 
 function execShell(cmd) {
@@ -821,6 +866,7 @@ function clearLog() { setLog("Ready."); }
 
 refresh();
 loadCmdline();
+loadPersist();
 pollOnce();
 </script>
 </body>
