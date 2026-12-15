@@ -10,7 +10,7 @@
 	// Features whose drivers exist in common and whose board/SoC sections are verified for Garnet.
 	// Note: Adreno 710 (Gen 7_3_0) and dual AW88261 (with reset/spksw GPIOs) await driver/feature support.
 	features = "cpufreq-epss", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g", "gpu-a710", "wifi-wcn6750",
-	           "modem-sm7325";
+	           "modem-sm7325", "speaker-aw88261", "mic-wcd938x";
 
 	// Software backlight until gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr
 	// are verified from gcc-parrot.c / dispcc-parrot.c.
@@ -47,15 +47,20 @@
 		coordinates = <1220 2712>;
 	};
 
-	// Dual AW88261 speaker amplifiers on QUP0 SE2 I2C (verified in hakios.speaker.c & live_fdt.dts).
-	// Note: Garnet also uses reset GPIOs 43, 34 and spksw GPIO 106; sound-function awaits pinctrl-parrot.c.
-	// speaker {
-		// sda = <24>;
-		// scl = <25>;
-		// addresses = <0x34 0x35>;
-		// interrupts = <107 48>;
-		// sound-pins = <98 99 101 111>;
-	// };
+	// Dual AW88261 speaker amplifiers on QUP0 SE2 I2C (verified in hakios.speaker.c, live DT, & pinctrl-parrot.h).
+	// 0x34 is sound-channel 0 (reset GPIO 43, spksw GPIO 106, irq GPIO 107); 0x35 is sound-channel 1 (reset GPIO 34, irq GPIO 48).
+	// Pri TDM pins: 98 (i2s0_sck, fn 1), 99 (i2s0_ws, fn 2), 101 (i2s0_data0, fn 1), 111 (i2s0_data1, fn 1).
+	speaker {
+		sda = <24>;
+		scl = <25>;
+		addresses = <0x34 0x35>;
+		interrupts = <107 48>;
+		resets = <43 34>;
+		spksw = <106>;
+		sound-pins = <98 99 101 111>;
+		sound-function = <1>;
+		sound-functions = <1 2 1 1>;
+	};
 
 	// The microphones' codec (WCD938x), reset pin from live_fdt.dts.
 	mic {

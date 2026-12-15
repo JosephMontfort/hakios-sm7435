@@ -53,12 +53,19 @@
 		smem-size = <0xb000>;           // qcom,ipa-q6-smem-size
 	};
 
-	// The low-power audio subsystem's blocks on the microphones' path.
-	// Only lpi and lpi-slew are verified from live_fdt.dts; remaining offsets await parrot-audio.dtsi / pinctrl-lpi.c.
-	// lpass {
-		// lpi = <0x03440000>;          // lpi_pinctrl@3440000
-		// lpi-slew = <0x034da000>;     // qcom,slew-reg
-	// };
+	// The low-power audio subsystem's blocks on the microphones' path (verified from live DT).
+	// tx-swr is va_swr_master/swrm-io-base (0x033b0000); va_swr_master has no swrm-hctl-reg (0).
+	// swr-tx-pins/slew verified from lpi_pinctrl@3440000/qcom,lpi-slew-offset-tbl.
+	lpass {
+		tx-macro = <0x03220000>;        // tx-macro@3220000
+		va-macro = <0x033f0000>;        // va-macro@33F0000
+		tx-swr = <0x033b0000>;          // va_swr_master swrm-io-base
+		tx-swr-hctl = <0x00000000>;     // none on va_swr_master
+		lpi = <0x03440000>;             // lpi_pinctrl@3440000
+		lpi-slew = <0x034da000>;        // qcom,slew-reg
+		swr-tx-pins = <0 1 2>;          // tx_swr_clk, tx_swr_data0, tx_swr_data1
+		swr-tx-slew = <0 2 4>;          // qcom,lpi-slew-offset-tbl[0..2]
+	};
 
 	// The way to the SoC's other processors: ADSP and other subsystems.
 	ipc {
