@@ -47,9 +47,9 @@
 		coordinates = <1220 2712>;
 	};
 
-	// Dual AW88261 speaker amplifiers on QUP0 SE2 I2C (verified in hakios.speaker.c, live DT, & pinctrl-parrot.h).
-	// 0x34 is sound-channel 0 (reset GPIO 43, spksw GPIO 106, irq GPIO 107); 0x35 is sound-channel 1 (reset GPIO 34, irq GPIO 48).
-	// Pri TDM pins: 98 (i2s0_sck, fn 1), 99 (i2s0_ws, fn 2), 101 (i2s0_data0, fn 1), 111 (i2s0_data1, fn 1).
+	// Dual AW88261 speaker amplifiers on QUP0 SE2 I2C (verified in hakios.speaker.c, live DT, & dmesg).
+	// 0x34 is sound-channel 0 (reset GPIO 43 active-HIGH, spksw GPIO 106, irq GPIO 107); 0x35 is sound-channel 1 (reset GPIO 34 active-HIGH, irq GPIO 48).
+	// TDM-LPAIF_VA-RX-PRIMARY (clk_id 0x208 = 520): LPI GPIOs 6 (sck), 7 (ws), 8 (sd0), 9 (sd1) at func 2 (lpi_pinctrl@3440000).
 	speaker {
 		sda = <24>;
 		scl = <25>;
@@ -57,11 +57,12 @@
 		interrupts = <107 48>;
 		resets = <43 34>;
 		spksw = <106>;
-		sound-pins = <98 99 101 111>;
-		sound-function = <1>;
-		sound-functions = <1 2 1 1>;
+		sound-pins = <6 7 8 9>;
+		sound-function = <2>;
+		sound-lpi = <1>;
+		sound-clock-id = <0x208>;
 		sound-lpaif = <3>;
-		sound-sd-line = <2>;
+		sound-sd-line = <1>;
 	};
 
 	// The microphones' codec (WCD938x), reset pin from live_fdt.dts.
