@@ -60,6 +60,8 @@
 		sound-pins = <98 99 101 111>;
 		sound-function = <1>;
 		sound-functions = <1 2 1 1>;
+		sound-lpaif = <3>;
+		sound-sd-line = <2>;
 	};
 
 	// The microphones' codec (WCD938x), reset pin from live_fdt.dts.
