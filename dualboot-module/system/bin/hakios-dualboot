@@ -63,13 +63,17 @@ userdata_gb_get() {
   esac
 }
 
-# the persistence boot arguments taken out of $1 (only the toggle decides them)
+engine_get() {
+  [ "$(conf_get engine)" = arcturus ] && echo arcturus || echo classic
+}
+
+# the toggles'' boot arguments (persistence, engine) taken out of $1: only the toggles decide them
 strip_persist() {
   local out="" tok
   set -f
   for tok in $1; do
     case "$tok" in
-      ufs_write=*|var_store=*) ;;
+      ufs_write=*|var_store=*|metal_arcturus=*) ;;
       *) out="$out${out:+ }$tok" ;;
     esac
   done
@@ -81,6 +85,7 @@ apply_persist() {
   local out
   out=$(strip_persist "$1")
   [ "$(persist_get)" = 1 ] && out="$out ufs_write=1 var_store=1"
+  [ "$(engine_get)" = arcturus ] && out="$out metal_arcturus=1"
   printf '%s' "$out"
 }
 
@@ -88,6 +93,15 @@ cmd_get_persist() {
   echo "persist=$(persist_get)"
   echo "userdata_gb=$(userdata_gb_get)"
   echo "installed_userdata_mb=$(conf_get installed_userdata_mb)"
+  echo "engine=$(engine_get)"
+}
+
+cmd_set_engine() {
+  case "${1:-}" in
+    classic|arcturus) conf_set engine "$1" ;;
+    *) die "Usage: hakios-dualboot set-engine <classic|arcturus>" ;;
+  esac
+  echo "Metal engine: $(engine_get)"
 }
 
 cmd_set_persist() {
@@ -451,10 +465,10 @@ cmd_flash_boot_b() {
       size=$(wc -c < "$flash_img" | tr -d ' ')
       [ "$size" -le "$part_bytes" ] || { rm -f "$patched_tmp"; die "Patched image ($size B) exceeds boot_b ($part_bytes B)"; }
     fi
-  elif [ "$(persist_get)" = 1 ]; then
-    die "The image's boot arguments cannot be read, so persistence cannot be added. Save the boot arguments once in the web UI, then flash again."
+  elif [ "$(persist_get)" = 1 ] || [ "$(engine_get)" = arcturus ]; then
+    die "The image's boot arguments cannot be read, so persistence or the engine cannot be added. Save the boot arguments once in the web UI, then flash again."
   fi
-  echo "Persistence in this boot image: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF)"
+  echo "Persistence in this boot image: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF); Metal engine: $(engine_get)"
 
   local bak="$BACKUP_DIR/boot_b.orig.img"
   local bak_sz=0
@@ -694,6 +708,7 @@ case "${1:-status}" in
   read-log|save-log) cmd_read_log "${2:-}" ;;
   get-persist) cmd_get_persist ;;
   set-persist) cmd_set_persist "${2:-}" "${3:-}" ;;
+  set-engine) cmd_set_engine "${2:-}" ;;
   get-cmdline) cmd_get_cmdline ;;
   set-cmdline) cmd_set_cmdline "${2:-}" ;;
   reset-cmdline) cmd_reset_cmdline ;;
@@ -701,7 +716,7 @@ case "${1:-status}" in
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|set-engine|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
     exit 1
     ;;
 esac

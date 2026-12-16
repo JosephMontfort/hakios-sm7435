@@ -314,6 +314,18 @@
 
   <div class="card">
     <div class="card-title">
+      <span>GPU engine</span>
+      <span class="pill" id="engine-pill">?</span>
+    </div>
+    <select id="engine-sel" class="add-input" style="width:100%;" onchange="saveEngine()">
+      <option value="classic">Classic (HakiosMetal): the proven one</option>
+      <option value="arcturus">Arcturus (experimental): upstream's engine with the A7xx fixes</option>
+    </select>
+    <div class="hint">Applied when you run <b>step 2</b> (flash boot_b). Both are in the system image; switching needs no reinstall. Each keeps its own shader cache.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
       <span>iOS Data Persistence</span>
       <span class="pill" id="persist-pill">?</span>
     </div>
@@ -649,6 +661,8 @@ async function loadPersist() {
   r.stdout.trim().split("\n").forEach(l => { const i = l.indexOf("="); if (i > 0) m[l.slice(0, i)] = l.slice(i + 1); });
   const on = m.persist === "1", gb = m.userdata_gb || "4", have = parseInt(m.installed_userdata_mb || "0", 10);
   document.getElementById("persist-on").checked = on;
+  document.getElementById("engine-sel").value = m.engine === "arcturus" ? "arcturus" : "classic";
+  document.getElementById("engine-pill").textContent = m.engine === "arcturus" ? "Arcturus" : "Classic";
   const sel = document.getElementById("persist-gb");
   sel.value = gb;
   if (sel.selectedIndex < 0) { sel.add(new Option(gb + " GB", gb)); sel.value = gb; }
@@ -658,6 +672,12 @@ async function loadPersist() {
   pill.className = "pill " + (on ? "ok" : "");
   document.getElementById("persist-note").textContent =
     on && have !== parseInt(gb, 10) * 1024 ? "The DSU is not installed with this size yet: run step 1, then step 2." : "";
+}
+
+async function saveEngine() {
+  const r = await execShell(BIN + " set-engine " + document.getElementById("engine-sel").value);
+  if (r.errno !== 0) setLog((r.stderr || r.stdout).trim());
+  await loadPersist();
 }
 
 async function savePersist() {
