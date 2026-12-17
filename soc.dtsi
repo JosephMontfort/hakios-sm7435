@@ -8,16 +8,27 @@
 
 	// The clocks the display block's registers need before they can be read: for a "dcs" backlight and
 	// the feature "display-scan".
-	// NOTE: gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr are not in the device tree
-	// and require verification against the vendor kernel's gcc-parrot.c / dispcc-parrot.c.
+	// Offsets from the vendor's clock drivers (gcc-parrot.c, dispcc-parrot.c; the GDSC from the live device tree's
+	// qcom,gdsc@af09000).
 	clocks {
 		gcc = <0x00100000>;             // clock-controller@100000 (qcom,parrot-gcc)
+		gcc-disp-ahb-cbcr = <0x37004>;  // gcc_disp_ahb_clk (kept always on by gcc-parrot.c)
 		dispcc = <0x0af00000>;          // clock-controller@af00000 (qcom,parrot-dispcc)
+		dispcc-mdss-gdscr = <0x9000>;
+		dispcc-mdss-ahb-cbcr = <0x8094>;
+		dispcc-mdss-pclk0-cbcr = <0x8004>;
+		dispcc-mdss-mdp-cbcr = <0x8008>;
 	};
 
 	display {
 		dsi0 = <0x0ae94000>;            // mdss_dsi0, reg "dsi_ctrl"
 		intf1 = <0x0ae36000>;           // mdss_dsi0, reg "mdp_intf_base"
+		// Frames shown by address (board: screen { flip-region }). The driver finds which pipe the firmware left
+		// fetching the framebuffer (VIG0 0x5000, DMA0 0x25000, DMA1 0x27000) from the control path; these name VIG0
+		// and CTL_0 (sde-sspp-off, sde-ctl-off).
+		scanout-pipe = <0x0ae05000>;
+		scanout-flush-bit = <0>;
+		ctl0 = <0x0ae16000>;
 	};
 
 	// The SoC's own pins (TLMM, pinctrl@f000000): GPIO 0's registers are 0x100000 into the block.

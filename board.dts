@@ -9,7 +9,7 @@
 
 	// Features whose drivers exist in common and whose board/SoC sections are verified for Garnet.
 	// Note: Adreno 710 (Gen 7_3_0) and dual AW88261 (with reset/spksw GPIOs) await driver/feature support.
-	features = "cpufreq-epss", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g", "gpu-a710", "wifi-wcn6750",
+	features = "cpufreq-epss", "display-scan", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g", "gpu-a710", "wifi-wcn6750",
 	           "modem-sm7325", "speaker-aw88261", "mic-wcd938x";
 
 	// Software backlight until gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr
