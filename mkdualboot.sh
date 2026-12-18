@@ -4,7 +4,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DIR="$(cd "${1:-$HERE}" && pwd)"
 OUT="${2:-$DIR/garnet-ios27-dualboot.img}"
-CMDLINE="${CMDLINE:-cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 gpu=1 metal=1 metal_defer=1 metal_gmem=1 metal_gmem_binning=1 metal_ubwc=1 gpu_recover=1 adreno_speed=8 ufs=2}"
+CMDLINE="${CMDLINE:-cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 gpu=1 metal=1 metal_defer=1 metal_gmem=1 metal_gmem_draws=24 metal_all=1 adreno_gmem_window=1 gpu_recover=1 adreno_speed=8 ufs=2}"
 
 LOADER="$DIR/loader.efi"
 KERNEL="$DIR/mach.development.bcm2837"
