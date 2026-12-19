@@ -4,14 +4,15 @@ BIN="$MODDIR/system/bin/hakios-dualboot"
 [ -x "$BIN" ] || BIN="/system/bin/hakios-dualboot"
 
 echo "=========================================="
-echo " HakiOS Garnet Dual-Boot Manager (Safe)"
+echo " HakiOS Garnet Recovery Dual-Boot v2.0.0"
 echo "=========================================="
 "$BIN" status
 echo "------------------------------------------"
-echo "Volume Up   : Boot iOS 27 (Switch to Slot B)"
-echo "Volume Down : Setup / Update DSU + Flash boot_b"
+echo "Volume Up   : Reboot to Recovery (HakiOS 27)"
+echo "Volume Down : Save last iOS boot log"
 echo "Wait 8s     : Save last iOS boot log & exit"
-echo "Return to Android: Vol Down + Power -> fastboot set_active a && fastboot reboot"
+echo "PC-free     : Power + Vol Up -> HakiOS | Normal reboot -> Android"
+echo "Use WebUI for separated Backup / Flash / Restore of recovery."
 echo "------------------------------------------"
 
 choice=""
@@ -20,24 +21,17 @@ while [ "$(date +%s)" -lt "$end" ]; do
   ev=$(timeout 1 getevent -lqc 1 2>/dev/null || true)
   case "$ev" in
     *KEY_VOLUMEUP*DOWN*) choice="ios"; break ;;
-    *KEY_VOLUMEDOWN*DOWN*) choice="setup"; break ;;
+    *KEY_VOLUMEDOWN*DOWN*) choice="log"; break ;;
   esac
 done
 
 case "$choice" in
   ios)
-    echo ">> Booting iOS 27 (Slot B)..."
+    echo ">> Rebooting to recovery (HakiOS 27)..."
     "$BIN" boot-ios
     ;;
-  setup)
-    echo ">> Installing DSU (system.apfs)..."
-    "$BIN" install-dsu
-    echo ">> Flashing garnet-ios27-dualboot.img to boot_b..."
-    "$BIN" flash-boot-b
-    echo ">> Done! Tap WebUI or Action -> Vol Up to reboot into iOS."
-    ;;
   *)
-    echo ">> No key pressed. Saving persistent dual-boot log..."
+    echo ">> Saving persistent dual-boot log..."
     "$BIN" save-log 2>/dev/null || true
     ;;
 esac

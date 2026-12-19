@@ -1,6 +1,6 @@
 id=hakios_garnet_dualboot
 name=HakiOS Garnet Dual-Boot Manager
-version=v1.5.0
-versionCode=150
+version=v2.0.0
+versionCode=200
 author=HakiOS Garnet
-description=Safe zero-GPT-write DSU (system.apfs) installer, verified boot_b backup/flasher, Slot B iOS 27 switcher, and persistent DSU boot log reader for POCO X6 5G (garnet).
+description=PC-free recovery-partition dual-boot (Power + Vol Up -> HakiOS, normal reboot -> Android), separated stock recovery backup/flash/restore, zero-GPT-write DSU (system.apfs) installer, and boot log reader for POCO X6 5G (garnet).

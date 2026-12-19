@@ -293,7 +293,7 @@
   <div class="header">
     <div>
       <h1>HakiOS Garnet Dual-Boot</h1>
-      <div class="sub">POCO X6 5G (SM7435-AB) &bull; Zero-GPT-Write DSU=2</div>
+      <div class="sub">POCO X6 5G (SM7435-AB) &bull; PC-Free Recovery Dual-Boot &bull; DSU=2</div>
     </div>
     <span class="pill" id="slot-pill">Slot ?</span>
   </div>
@@ -305,10 +305,13 @@
     </div>
     <div class="grid">
       <div class="stat"><div class="stat-k">Device</div><div class="stat-v" id="s-dev">...</div></div>
-      <div class="stat"><div class="stat-k">boot_b Backup</div><div class="stat-v" id="s-bak">...</div></div>
+      <div class="stat"><div class="stat-k">Recovery Partition</div><div class="stat-v" id="s-rec-part">...</div></div>
+      <div class="stat"><div class="stat-k">Recovery State</div><div class="stat-v" id="s-rec-mode">...</div></div>
+      <div class="stat"><div class="stat-k">Stock Recovery Backup</div><div class="stat-v" id="s-bak">...</div></div>
       <div class="stat"><div class="stat-k">system.apfs</div><div class="stat-v" id="s-sys">...</div></div>
       <div class="stat"><div class="stat-k">dualboot.img</div><div class="stat-v" id="s-img">...</div></div>
       <div class="stat full"><div class="stat-k">DSU Status</div><div class="stat-v" id="s-dsu">...</div></div>
+      <div class="stat full" id="legacy-bootb-box" style="display:none;"><div class="stat-k">Legacy boot_b Notice</div><div class="stat-v warn" id="s-bootb-legacy">boot_b still holds an old dual-boot image. Restore it after verifying recovery dual-boot.</div></div>
     </div>
   </div>
 
@@ -321,7 +324,7 @@
       <option value="classic">Classic (HakiosMetal): the proven one</option>
       <option value="arcturus">Arcturus (experimental): upstream's engine with the A7xx fixes</option>
     </select>
-    <div class="hint">Applied when you run <b>step 2</b> (flash boot_b). Both are in the system image; switching needs no reinstall. Each keeps its own shader cache.</div>
+    <div class="hint">Applied when you run <b>step 3</b> (Flash HakiOS to Recovery). Both are in the system image; switching needs no reinstall. Each keeps its own shader cache.</div>
   </div>
 
   <div class="card">
@@ -341,7 +344,7 @@
       </select>
     </div>
     <div class="hint" id="persist-note"></div>
-    <div class="hint">On: iOS writes into the DSU's own area of your Android userdata partition. Back up first. Off: only the boot log is written. After changing this, run <b>step 1</b> (only needed for a new size; it resets iOS data) and <b>step 2</b>.</div>
+    <div class="hint">On: iOS writes into the DSU's own area of your Android userdata partition. Back up first. Off: only the boot log is written. After changing this, run <b>step 1</b> (only needed for a new size; it resets iOS data) and <b>step 3</b>.</div>
   </div>
 
   <div class="card">
@@ -360,16 +363,19 @@
     <div class="cmdline-box" id="cmdline-preview">Loading...</div>
     <div class="cmdline-meta">
       <span id="cmd-save-status">Synced</span>
-      <span>Applied automatically on Flash boot_b</span>
+      <span>Applied automatically on Flash HakiOS to Recovery</span>
     </div>
   </div>
 
   <div class="card">
     <div class="card-title"><span>Actions</span></div>
     <button class="btn sec" data-act="install-dsu" onclick="startTask('install-dsu')">1. Install / Update system.apfs in DSU</button>
-    <button class="btn sec" data-act="flash-boot-b" onclick="startTask('flash-boot-b')">2. Backup &amp; Flash Dual-Boot Image to boot_b</button>
-    <button class="btn" data-act="boot-ios" onclick="askConfirm('boot-ios', 'Switch active slot to _b and reboot into iOS 27? To return to Android later: hold Vol Down + Power for Fastboot and run fastboot set_active a && fastboot reboot.')">3. Switch to Slot B &amp; Reboot into iOS 27</button>
-    <button class="btn sec" data-act="save-log" onclick="startTask('save-log')">4. Save Log</button>
+    <button class="btn sec" data-act="backup-recovery" id="btn-backup-rec" onclick="startTask('backup-recovery')">2. Backup Stock Recovery (first-time only)</button>
+    <button class="btn sec" data-act="flash-recovery" id="btn-flash-rec" onclick="askConfirm('flash-recovery', 'Flash HakiOS UEFI dual-boot image to your active recovery partition? Your stock backup will NOT be overwritten, and boot_a / boot_b will NOT be touched.')">3. Flash HakiOS to Recovery</button>
+    <button class="btn" data-act="boot-ios" id="btn-boot-ios" onclick="askConfirm('boot-ios', 'Reboot into Recovery (HakiOS 27)? No slot switch or PC needed. Normal reboot from HakiOS returns straight to Android.')">4. Reboot to Recovery (HakiOS 27)</button>
+    <button class="btn sec" data-act="save-log" onclick="startTask('save-log')">5. Save Log</button>
+    <button class="btn warn" data-act="restore-recovery" id="btn-restore-rec" onclick="askConfirm('restore-recovery', 'Restore untouched stock recovery from your verified backup?')">Restore Stock Recovery</button>
+    <button class="btn sec" data-act="restore-boot-b" id="btn-restore-bootb" style="display:none;" onclick="askConfirm('restore-boot-b', 'Restore legacy boot_b from boot_b.orig.img? Do this after verifying PC-free recovery dual-boot works.')">Restore Legacy boot_b Backup</button>
     <button class="btn warn" data-act="wipe-dsu" onclick="askConfirm('wipe-dsu', 'Wipe DSU system_gsi and userdata_gsi from userdata?')">Wipe DSU Allocation</button>
 
     <div class="confirm-bar" id="confirm-bar">
@@ -380,7 +386,7 @@
       </div>
     </div>
 
-    <div class="hint">Return to Android (Slot A): hold <b>Vol Down + Power</b> for Fastboot, then run <code>fastboot set_active a &amp;&amp; fastboot reboot</code>.</div>
+    <div class="hint"><b>PC-Free Dual-Boot:</b> Hold <b>Power + Volume Up</b> (or tap step 4) to boot HakiOS 27. Normal reboot returns to Android &mdash; zero PC/fastboot needed in either direction.<br><b>Safety:</b> Always run <b>step 2</b> once while stock recovery is still flashed. Step 3 refuses to run without a verified stock backup, and step 2 refuses to overwrite an existing stock backup or back up HakiOS.</div>
   </div>
 
   <div class="card">
@@ -449,6 +455,8 @@ const ARG_CATALOG = [
     { key: "metal_defer", onVal: "1", offVal: "0", def: true },
     { key: "gpu_recover", onVal: "1", offVal: "0", def: true },
     { key: "adreno_speed", onVal: "8", offVal: "0", def: true },
+    { key: "adreno_pll", onVal: "1", offVal: "0", def: false },
+    { key: "adreno_vote", onVal: "1", offVal: "0", def: false },
     { key: "metal_arcturus", onVal: "1", offVal: "0", def: false },
     { key: "fb_hz", onVal: "120", offVal: "60", def: false },
     { key: "gpu_log", onVal: "1", offVal: "0", def: false },
@@ -740,6 +748,14 @@ function setBusy(busy) {
   document.querySelectorAll("[data-act]").forEach((b) => { b.disabled = busy; });
   document.getElementById("btn-refresh").disabled = busy;
   document.getElementById("spinner").classList.toggle("active", busy);
+  if (!busy) {
+    const bFlash = document.getElementById("btn-flash-rec");
+    if (bFlash && bFlash.dataset.ready === "0") bFlash.disabled = true;
+    const bBoot = document.getElementById("btn-boot-ios");
+    if (bBoot && bBoot.dataset.ready === "0") bBoot.disabled = true;
+    const bBak = document.getElementById("btn-backup-rec");
+    if (bBak && bBak.dataset.locked === "1") bBak.disabled = true;
+  }
 }
 
 function setBadge(text, cls) {
@@ -799,9 +815,48 @@ async function refresh() {
   sp.textContent = "Slot " + slot;
   sp.className = "pill " + (slot === "_a" ? "ok" : "warn");
 
+  const rp = document.getElementById("s-rec-part");
+  const recBytes = map.recovery_bytes ? fmtBytes(map.recovery_bytes) : "?";
+  rp.textContent = (map.recovery_part || "?") + " (" + recBytes + ")";
+
+  const rm = document.getElementById("s-rec-mode");
+  const modeLabel = map.recovery_mode === "hakios" ? "HakiOS Active"
+    : (map.recovery_mode === "stock" ? "Stock Recovery"
+    : (map.recovery_mode === "other" ? "Stock / Other" : "Unknown"));
+  rm.textContent = modeLabel + (map.recovery_magic ? " (" + map.recovery_magic + ")" : "");
+  rm.className = "stat-v " + (map.recovery_mode === "hakios" ? "ok" : (map.recovery_mode === "stock" ? "ok" : "warn"));
+
+  const bakOk = map.recovery_backup && map.recovery_backup !== "missing";
   const bak = document.getElementById("s-bak");
-  bak.textContent = map.boot_b_backup === "missing" ? "not backed up" : fmtBytes(map.boot_b_backup) + " (" + (map.boot_b_magic || "?") + ")";
-  bak.className = "stat-v " + (map.boot_b_backup === "missing" ? "warn" : "ok");
+  bak.textContent = bakOk ? fmtBytes(map.recovery_backup) + " (locked)" : "not backed up";
+  bak.className = "stat-v " + (bakOk ? "ok" : "warn");
+
+  const bFlash = document.getElementById("btn-flash-rec");
+  if (bFlash) {
+    bFlash.dataset.ready = bakOk ? "1" : "0";
+    bFlash.disabled = !bakOk;
+  }
+  const bBoot = document.getElementById("btn-boot-ios");
+  if (bBoot) {
+    bBoot.dataset.ready = map.recovery_mode === "hakios" ? "1" : "0";
+    bBoot.disabled = map.recovery_mode !== "hakios";
+  }
+  const bRestore = document.getElementById("btn-restore-rec");
+  if (bRestore) bRestore.style.display = bakOk ? "" : "none";
+  const bBak = document.getElementById("btn-backup-rec");
+  if (bBak) {
+    bBak.dataset.locked = bakOk ? "1" : "0";
+    bBak.disabled = bakOk;
+    bBak.textContent = bakOk
+      ? "2. Stock Recovery Backup Locked (already saved)"
+      : "2. Backup Stock Recovery (first-time only)";
+  }
+
+  const legacyBox = document.getElementById("legacy-bootb-box");
+  const bLegacy = document.getElementById("btn-restore-bootb");
+  const hasLegacy = map.boot_b_legacy === "yes";
+  if (legacyBox) legacyBox.style.display = hasLegacy ? "" : "none";
+  if (bLegacy) bLegacy.style.display = hasLegacy ? "" : "none";
 
   const sys = document.getElementById("s-sys");
   sys.textContent = fmtBytes(map.system_apfs);

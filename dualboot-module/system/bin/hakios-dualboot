@@ -17,6 +17,112 @@ TASK_CMD="$BACKUP_DIR/task.cmd"
 BOOT_B_DEV="/dev/block/by-name/boot_b"
 USERDATA_DEV="/dev/block/by-name/userdata"
 GSI_TOOL="/system/bin/gsi_tool"
+REC_STATE="$BACKUP_DIR/recovery.state"
+
+# Resolve target recovery partition cleanly for A/B (Garnet: recovery_a -> /dev/block/sde27, 100 MiB)
+# or non-A/B fallback (/dev/block/by-name/recovery). Never touches boot_a, boot_b, or the inactive slot.
+resolve_recovery() {
+  local slot name dev real bdev sz partname
+  slot=$(getprop ro.boot.slot_suffix 2>/dev/null || true)
+  REC_SLOT="$slot"
+  if [ -n "$slot" ] && [ -e "/dev/block/by-name/recovery$slot" ]; then
+    name="recovery$slot"
+  elif [ -e "/dev/block/by-name/recovery" ]; then
+    name="recovery"
+  else
+    die "No recovery partition found under /dev/block/by-name/ (slot='$slot')."
+  fi
+  dev="/dev/block/by-name/$name"
+  real=$(readlink -f "$dev")
+  bdev=$(basename "$real")
+  partname=$(sed -n 's/^PARTNAME=//p' "/sys/class/block/$bdev/uevent" 2>/dev/null | head -n 1 || true)
+  [ "$partname" = "$name" ] || die "Safety check failed: $real PARTNAME='$partname' != '$name'."
+  sz=$(blockdev --getsize64 "$real" 2>/dev/null || echo 0)
+  [ "$sz" -gt 0 ] || die "Cannot determine size of $dev ($real)."
+  REC_NAME="$name"
+  REC_DEV="$dev"
+  REC_REAL="$real"
+  REC_BYTES="$sz"
+  REC_BAK="$BACKUP_DIR/${name}.orig.img"
+  REC_BAK_SHA="$BACKUP_DIR/${name}.orig.sha256"
+}
+
+rec_state_get() {
+  sed -n "s/^$1=//p" "$REC_STATE" 2>/dev/null | head -n 1
+}
+
+rec_state_set() {
+  mkdir -p "$BACKUP_DIR"
+  { grep -v "^$1=" "$REC_STATE" 2>/dev/null; echo "$1=$2"; } > "$REC_STATE.tmp"
+  mv -f "$REC_STATE.tmp" "$REC_STATE"
+}
+
+rec_head_sha() {
+  dd if="$1" bs=4096 count=1 2>/dev/null | sha256sum | awk '{print $1}'
+}
+
+detect_recovery_mode() {
+  # Returns: hakios | stock | other | unknown
+  local rec_head bak_head dual_head flashed_head
+  rec_head=$(rec_head_sha "$REC_DEV")
+  [ -n "$rec_head" ] || { echo "unknown"; return 0; }
+  flashed_head=$(rec_state_get "${REC_NAME}_flashed_head_sha")
+  if [ -n "$flashed_head" ] && [ "$rec_head" = "$flashed_head" ]; then
+    echo "hakios"
+    return 0
+  fi
+  if [ -f "$BOOT_IMG" ]; then
+    dual_head=$(rec_head_sha "$BOOT_IMG")
+    if [ -n "$dual_head" ] && [ "$rec_head" = "$dual_head" ]; then
+      echo "hakios"
+      return 0
+    fi
+  fi
+  if [ -s "$REC_BAK" ]; then
+    bak_head=$(rec_head_sha "$REC_BAK")
+    if [ -n "$bak_head" ] && [ "$rec_head" = "$bak_head" ]; then
+      echo "stock"
+      return 0
+    fi
+  fi
+  echo "other"
+}
+
+img_has_xnup() {
+  local img="$1"
+  [ -e "$img" ] || return 1
+  local magic psz ksz tmpd dtb_off ok=1
+  magic=$(dd if="$img" bs=8 count=1 2>/dev/null || true)
+  [ "$magic" = "ANDROID!" ] || return 1
+  psz=$(read_u32le "$img" 36)
+  ksz=$(read_u32le "$img" 8)
+  [ "$psz" -ge 2048 ] && [ "$ksz" -gt 0 ] || return 1
+  tmpd=$(mktemp -d "${TMPDIR:-/data/local/tmp}/hakios-probe.XXXXXX") || return 1
+  dd if="$img" bs="$psz" skip=1 count=$(( (ksz + psz - 1) / psz )) 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
+  dtb_off=$(find_dtb_offset "$tmpd/k.bin" "$ksz" 2>/dev/null || true)
+  if [ -n "$dtb_off" ] && head -c "$dtb_off" "$tmpd/k.bin" | gzip -dc > "$tmpd/blob.bin" 2>/dev/null; then
+    find_xnup_offset "$tmpd/blob.bin" >/dev/null 2>&1 && ok=0
+  fi
+  rm -rf "$tmpd"
+  return $ok
+}
+
+check_boot_b_legacy() {
+  # Returns: yes (legacy dualboot image detected on boot_b), no, or unknown
+  local bak="$BACKUP_DIR/boot_b.orig.img"
+  if [ ! -e "$BOOT_B_DEV" ] || [ ! -s "$bak" ]; then
+    echo "no"
+    return 0
+  fi
+  local cur_head bak_head
+  cur_head=$(rec_head_sha "$BOOT_B_DEV")
+  bak_head=$(rec_head_sha "$bak")
+  if [ -n "$cur_head" ] && [ -n "$bak_head" ] && [ "$cur_head" != "$bak_head" ]; then
+    echo "yes"
+  else
+    echo "no"
+  fi
+}
 
 find_bootctl() {
   for p in /data/adb/ksu/bin/bootctl /system/bin/bootctl /vendor/bin/bootctl; do
@@ -115,15 +221,18 @@ cmd_set_persist() {
 }
 
 cmd_status() {
-  local slot dev dsu_st sys_sz boot_ok bak_ok boot_b_hdr log_sz
+  local slot dev dsu_st sys_sz boot_ok bak_ok rec_hdr rec_mode log_sz boot_b_legacy
   slot=$(getprop ro.boot.slot_suffix)
   dev=$(getprop ro.product.device)
   dsu_st=$("$GSI_TOOL" status 2>&1 | tr '\n' ' ' | sed 's/ *$//')
   [ -f "$SYS_IMG" ] && sys_sz=$(wc -c < "$SYS_IMG" | tr -d ' ') || sys_sz="missing"
   [ -f "$BOOT_IMG" ] && boot_ok=$(wc -c < "$BOOT_IMG" | tr -d ' ') || boot_ok="missing"
-  [ -s "$BACKUP_DIR/boot_b.orig.img" ] && bak_ok=$(wc -c < "$BACKUP_DIR/boot_b.orig.img" | tr -d ' ') || bak_ok="missing"
-  boot_b_hdr=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
-  [ -n "$boot_b_hdr" ] || boot_b_hdr="unknown"
+  resolve_recovery
+  [ -s "$REC_BAK" ] && bak_ok=$(wc -c < "$REC_BAK" | tr -d ' ') || bak_ok="missing"
+  rec_hdr=$(dd if="$REC_DEV" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
+  [ -n "$rec_hdr" ] || rec_hdr="unknown"
+  rec_mode=$(detect_recovery_mode)
+  boot_b_legacy=$(check_boot_b_legacy)
   local latest_log
   latest_log=$(ls -t "$LOG_DIR"/garnet-ios27-dualboot-log*.txt 2>/dev/null | head -n 1 || true)
   [ -n "$latest_log" ] && [ -s "$latest_log" ] && log_sz=$(wc -c < "$latest_log" | tr -d ' ') || log_sz="0"
@@ -132,8 +241,14 @@ cmd_status() {
   echo "dsu=$dsu_st"
   echo "system_apfs=$sys_sz"
   echo "dualboot_img=$boot_ok"
-  echo "boot_b_backup=$bak_ok"
-  echo "boot_b_magic=$boot_b_hdr"
+  echo "recovery_part=$REC_NAME"
+  echo "recovery_real=$REC_REAL"
+  echo "recovery_bytes=$REC_BYTES"
+  echo "recovery_backup=$bak_ok"
+  echo "recovery_backup_sha=$(cat "$REC_BAK_SHA" 2>/dev/null || echo missing)"
+  echo "recovery_magic=$rec_hdr"
+  echo "recovery_mode=$rec_mode"
+  echo "boot_b_legacy=$boot_b_legacy"
   echo "log_size=$log_sz"
   echo "bootctl=${BOOTCTL:-missing}"
   cmd_get_persist
@@ -432,19 +547,73 @@ cmd_wipe_dsu() {
   echo "DSU wiped."
 }
 
-cmd_flash_boot_b() {
-  local img="${1:-$BOOT_IMG}"
-  check_slot_a
-  [ -f "$img" ] || die "Dual-boot image not found: $img"
-  [ -e "$BOOT_B_DEV" ] || die "boot_b block device not found: $BOOT_B_DEV"
+cmd_backup_recovery() {
+  local force=0
+  [ "${1:-}" = "--force" ] && force=1
+  resolve_recovery
+  mkdir -p "$BACKUP_DIR"
 
-  local magic size part_bytes
+  if [ -s "$REC_BAK" ] && [ "$force" -ne 1 ]; then
+    local cur_sz
+    cur_sz=$(wc -c < "$REC_BAK" | tr -d ' ')
+    if [ "$cur_sz" -eq "$REC_BYTES" ]; then
+      die "Verified stock backup already exists at $REC_BAK ($cur_sz bytes). Refusing to overwrite it (pass --force only if you are sure $REC_NAME currently holds untouched stock recovery)."
+    fi
+  fi
+
+  local mode
+  mode=$(detect_recovery_mode)
+  if [ "$mode" = "hakios" ]; then
+    die "REFUSED: $REC_NAME currently appears to contain HakiOS UEFI, not stock recovery! Restore stock recovery first instead of overwriting your stock backup."
+  fi
+  if img_has_xnup "$REC_DEV"; then
+    die "REFUSED: $REC_NAME contains an XNUP (HakiOS UEFI) payload! Restore stock recovery before taking a stock backup."
+  fi
+
+  local bak_tmp="$REC_BAK.tmp"
+  echo "Backing up untouched $REC_NAME ($REC_REAL, $REC_BYTES bytes) to $REC_BAK..."
+  dd if="$REC_DEV" of="$bak_tmp" bs=4096 conv=fsync || {
+    rm -f "$bak_tmp"
+    die "$REC_NAME backup failed"
+  }
+  local tmp_sz dev_sha bak_sha
+  tmp_sz=$(wc -c < "$bak_tmp" | tr -d ' ')
+  [ "$tmp_sz" -eq "$REC_BYTES" ] || {
+    rm -f "$bak_tmp"
+    die "$REC_NAME backup size mismatch ($tmp_sz != $REC_BYTES)"
+  }
+  dev_sha=$(sha256sum "$REC_DEV" | awk '{print $1}')
+  bak_sha=$(sha256sum "$bak_tmp" | awk '{print $1}')
+  [ -n "$dev_sha" ] && [ "$dev_sha" = "$bak_sha" ] || {
+    rm -f "$bak_tmp"
+    die "$REC_NAME backup SHA-256 mismatch ($dev_sha != $bak_sha)"
+  }
+  mv -f "$bak_tmp" "$REC_BAK" || die "Failed to finalize $REC_BAK"
+  printf '%s\n' "$bak_sha" > "$REC_BAK_SHA"
+  chmod 0600 "$REC_BAK" "$REC_BAK_SHA"
+  echo "Stock $REC_NAME backup verified and locked."
+  echo "Backup: $REC_BAK ($REC_BYTES bytes)"
+  echo "SHA-256: $bak_sha"
+  echo "boot_a and boot_b were NOT touched."
+}
+
+cmd_flash_recovery() {
+  local img="${1:-$BOOT_IMG}"
+  resolve_recovery
+  [ -f "$img" ] || die "Dual-boot image not found: $img"
+
+  # Strictly require an existing verified stock backup — NEVER overwrite or auto-backup here!
+  [ -s "$REC_BAK" ] || die "No stock recovery backup found at $REC_BAK. Run 'Backup Stock Recovery' FIRST before flashing HakiOS to $REC_NAME."
+  local bak_sz
+  bak_sz=$(wc -c < "$REC_BAK" | tr -d ' ')
+  [ "$bak_sz" -eq "$REC_BYTES" ] || die "Stock backup size mismatch ($bak_sz != $REC_BYTES). Refusing to flash $REC_NAME."
+
+  local magic size
   magic=$(dd if="$img" bs=8 count=1 2>/dev/null)
   [ "$magic" = "ANDROID!" ] || die "$img does not have ANDROID! boot header"
 
   size=$(wc -c < "$img" | tr -d ' ')
-  part_bytes=$(blockdev --getsize64 "$BOOT_B_DEV" 2>/dev/null || echo 201326592)
-  [ "$size" -le "$part_bytes" ] || die "Image ($size B) exceeds boot_b ($part_bytes B)"
+  [ "$size" -le "$REC_BYTES" ] || die "Image ($size B) exceeds $REC_NAME ($REC_BYTES B)"
 
   mkdir -p "$BACKUP_DIR"
   local flash_img="$img"
@@ -458,67 +627,90 @@ cmd_flash_boot_b() {
   if [ -n "$base" ]; then
     eff=$(apply_persist "$base")
     if [ "$saved" = 1 ] || [ "$eff" != "$base" ]; then
-      patched_tmp="$BACKUP_DIR/boot_b.patched.img"
+      patched_tmp="$BACKUP_DIR/recovery.patched.img"
       echo "Patching boot arguments (${#eff}/607 chars): $eff"
       patch_dualboot_img "$img" "$patched_tmp" "$eff"
       flash_img="$patched_tmp"
       size=$(wc -c < "$flash_img" | tr -d ' ')
-      [ "$size" -le "$part_bytes" ] || { rm -f "$patched_tmp"; die "Patched image ($size B) exceeds boot_b ($part_bytes B)"; }
+      [ "$size" -le "$REC_BYTES" ] || { rm -f "$patched_tmp"; die "Patched image ($size B) exceeds $REC_NAME ($REC_BYTES B)"; }
     fi
   elif [ "$(persist_get)" = 1 ] || [ "$(engine_get)" = arcturus ]; then
     die "The image's boot arguments cannot be read, so persistence or the engine cannot be added. Save the boot arguments once in the web UI, then flash again."
   fi
   echo "Persistence in this boot image: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF); Metal engine: $(engine_get)"
+  echo "Using existing verified stock backup: $REC_BAK (untouched)."
 
-  local bak="$BACKUP_DIR/boot_b.orig.img"
-  local bak_sz=0
-  [ -f "$bak" ] && bak_sz=$(wc -c < "$bak" | tr -d ' ')
-  if [ ! -s "$bak" ] || [ "$bak_sz" -ne "$part_bytes" ]; then
-    local bak_tmp="$bak.tmp"
-    echo "Backing up original boot_b ($part_bytes bytes) to $bak..."
-    dd if="$BOOT_B_DEV" of="$bak_tmp" bs=4096 conv=fsync || {
-      rm -f "$bak_tmp"
-      die "boot_b backup failed; refusing to overwrite boot_b"
-    }
-    local tmp_sz dev_sha bak_sha
-    tmp_sz=$(wc -c < "$bak_tmp" | tr -d ' ')
-    [ "$tmp_sz" -eq "$part_bytes" ] || {
-      rm -f "$bak_tmp"
-      die "boot_b backup size mismatch ($tmp_sz != $part_bytes); refusing to overwrite boot_b"
-    }
-    dev_sha=$(sha256sum "$BOOT_B_DEV" | awk '{print $1}')
-    bak_sha=$(sha256sum "$bak_tmp" | awk '{print $1}')
-    [ -n "$dev_sha" ] && [ "$dev_sha" = "$bak_sha" ] || {
-      rm -f "$bak_tmp"
-      die "boot_b backup SHA-256 mismatch ($dev_sha != $bak_sha); refusing to overwrite boot_b"
-    }
-    mv -f "$bak_tmp" "$bak" || die "Failed to finalize boot_b backup"
-    echo "boot_b backup verified (SHA-256: $bak_sha)."
-  fi
+  echo "Flashing $flash_img ($size bytes) to $REC_NAME ($REC_REAL)..."
+  dd if="$flash_img" of="$REC_DEV" bs=4096 conv=notrunc,fsync || { rm -f "$patched_tmp"; die "dd to $REC_NAME failed"; }
 
-  echo "Flashing $flash_img ($size bytes) to $BOOT_B_DEV..."
-  dd if="$flash_img" of="$BOOT_B_DEV" bs=4096 conv=fsync || { rm -f "$patched_tmp"; die "dd to boot_b failed"; }
-
-  local src_sha dst_sha
+  local src_sha dst_sha head_sha
   src_sha=$(sha256sum "$flash_img" | awk '{print $1}')
-  dst_sha=$(dd if="$BOOT_B_DEV" bs="$size" count=1 2>/dev/null | sha256sum | awk '{print $1}')
+  dst_sha=$(dd if="$REC_DEV" bs=4096 count=$(( (size + 4095) / 4096 )) 2>/dev/null | head -c "$size" | sha256sum | awk '{print $1}')
+  head_sha=$(rec_head_sha "$flash_img")
   rm -f "$patched_tmp"
   [ "$src_sha" = "$dst_sha" ] || die "Readback SHA-256 mismatch ($src_sha != $dst_sha)"
-  echo "boot_b flashed and verified (SHA-256: $src_sha)."
+  rec_state_set "${REC_NAME}_flashed_sha" "$src_sha"
+  rec_state_set "${REC_NAME}_flashed_head_sha" "$head_sha"
+  sync
+  echo "$REC_NAME flashed and verified (SHA-256: $src_sha)."
+  echo "PC-free usage: Power + Volume Up (or Reboot to Recovery) -> HakiOS 27. Normal reboot -> Android."
+  echo "boot_a and boot_b were NOT touched."
+}
+
+cmd_restore_recovery() {
+  resolve_recovery
+  [ -s "$REC_BAK" ] || die "No stock recovery backup found at $REC_BAK."
+  local bak_sz exp_sha dst_sha
+  bak_sz=$(wc -c < "$REC_BAK" | tr -d ' ')
+  [ "$bak_sz" -eq "$REC_BYTES" ] || die "Stock backup size mismatch ($bak_sz != $REC_BYTES). Refusing to restore."
+  if [ -s "$REC_BAK_SHA" ]; then
+    exp_sha=$(cat "$REC_BAK_SHA" | tr -d ' \r\n')
+    local bak_sha
+    bak_sha=$(sha256sum "$REC_BAK" | awk '{print $1}')
+    [ "$bak_sha" = "$exp_sha" ] || die "Backup file checksum mismatch ($bak_sha != $exp_sha). Refusing to restore."
+  else
+    exp_sha=$(sha256sum "$REC_BAK" | awk '{print $1}')
+  fi
+  echo "Restoring stock $REC_NAME ($REC_REAL, $REC_BYTES bytes) from $REC_BAK..."
+  dd if="$REC_BAK" of="$REC_DEV" bs=1048576 conv=fsync || die "Restore dd to $REC_NAME failed"
+  sync
+  dst_sha=$(sha256sum "$REC_DEV" | awk '{print $1}')
+  [ "$dst_sha" = "$exp_sha" ] || die "Restored $REC_NAME SHA-256 mismatch ($dst_sha != $exp_sha)"
+  rec_state_set "${REC_NAME}_flashed_sha" ""
+  rec_state_set "${REC_NAME}_flashed_head_sha" ""
+  echo "Stock $REC_NAME restored and verified (SHA-256: $dst_sha)."
+}
+
+cmd_restore_boot_b() {
+  local bak="$BACKUP_DIR/boot_b.orig.img"
+  check_slot_a
+  [ -s "$bak" ] || die "No legacy boot_b backup found at $bak."
+  [ -e "$BOOT_B_DEV" ] || die "boot_b block device not found."
+  local part_bytes bak_sz bak_sha dst_sha
+  part_bytes=$(blockdev --getsize64 "$BOOT_B_DEV" 2>/dev/null || echo 201326592)
+  bak_sz=$(wc -c < "$bak" | tr -d ' ')
+  [ "$bak_sz" -eq "$part_bytes" ] || die "boot_b backup size mismatch ($bak_sz != $part_bytes)."
+  bak_sha=$(sha256sum "$bak" | awk '{print $1}')
+  echo "Restoring original boot_b ($part_bytes bytes) from $bak..."
+  dd if="$bak" of="$BOOT_B_DEV" bs=1048576 conv=fsync || die "Restore dd to boot_b failed"
+  sync
+  dst_sha=$(sha256sum "$BOOT_B_DEV" | awk '{print $1}')
+  [ "$dst_sha" = "$bak_sha" ] || die "Restored boot_b SHA-256 mismatch ($dst_sha != $bak_sha)"
+  echo "Original boot_b restored and verified (SHA-256: $dst_sha)."
 }
 
 cmd_boot_ios() {
-  check_slot_a
-  [ -n "$BOOTCTL" ] || die "bootctl not found"
-  local st
+  resolve_recovery
+  local st magic mode
   st=$("$GSI_TOOL" status 2>&1 || true)
   echo "$st" | grep -q "installed" || die "DSU is not installed. Run Install DSU first."
   if echo "$st" | grep -q "enabled"; then
     "$GSI_TOOL" disable >/dev/null 2>&1 || true
   fi
-  local magic
-  magic=$(dd if="$BOOT_B_DEV" bs=8 count=1 2>/dev/null)
-  [ "$magic" = "ANDROID!" ] || die "boot_b does not contain a valid boot image. Run Flash boot_b first."
+  magic=$(dd if="$REC_DEV" bs=8 count=1 2>/dev/null)
+  [ "$magic" = "ANDROID!" ] || die "$REC_NAME does not contain a valid ANDROID! image."
+  mode=$(detect_recovery_mode)
+  [ "$mode" = "hakios" ] || die "$REC_NAME does not currently contain a flashed HakiOS image (state=$mode). Run 'Flash HakiOS to Recovery' first."
 
   local have
   have=$(conf_get installed_userdata_mb)
@@ -526,11 +718,10 @@ cmd_boot_ios() {
     echo "WARNING: persistence is ON but the DSU was installed without room for it. Run Install DSU again."
   fi
 
-  echo "Switching active slot to _b (iOS 27) and rebooting..."
-  echo "To return to Android later: hold Vol Down + Power -> fastboot set_active a && fastboot reboot"
-  "$BOOTCTL" set-active-boot-slot 1 || die "bootctl set-active-boot-slot 1 failed"
+  echo "Rebooting into $REC_NAME (HakiOS 27) — NO slot switch, NO PC needed!"
+  echo "Normal reboot from HakiOS returns straight to Android."
   sync
-  svc power reboot 2>/dev/null || reboot
+  svc power reboot recovery 2>/dev/null || reboot recovery
 }
 
 cmd_read_log() {
@@ -659,7 +850,7 @@ is_task_running() {
 cmd_start_bg() {
   local sub="${1:-}"
   case "$sub" in
-    install-dsu|wipe-dsu|flash-boot-b|boot-ios|read-log|save-log) ;;
+    install-dsu|wipe-dsu|backup-recovery|flash-recovery|restore-recovery|restore-boot-b|boot-ios|read-log|save-log) ;;
     *) die "Unsupported background command: $sub" ;;
   esac
   if is_task_running; then
@@ -703,7 +894,10 @@ case "${1:-status}" in
   status) cmd_status ;;
   install-dsu) cmd_install_dsu "${2:-}" ;;
   wipe-dsu) cmd_wipe_dsu ;;
-  flash-boot-b) cmd_flash_boot_b "${2:-}" ;;
+  backup-recovery) cmd_backup_recovery "${2:-}" ;;
+  flash-recovery) cmd_flash_recovery "${2:-}" ;;
+  restore-recovery) cmd_restore_recovery ;;
+  restore-boot-b) cmd_restore_boot_b ;;
   boot-ios) cmd_boot_ios ;;
   read-log|save-log) cmd_read_log "${2:-}" ;;
   get-persist) cmd_get_persist ;;
@@ -716,7 +910,7 @@ case "${1:-status}" in
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|flash-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|set-engine|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|backup-recovery [--force]|flash-recovery|restore-recovery|restore-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|set-engine|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
     exit 1
     ;;
 esac
