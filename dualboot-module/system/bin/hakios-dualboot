@@ -112,14 +112,22 @@ MISC_BCB_MARKER="misc_bcb: v1"
 img_has_misc_bcb() {
   local img="$1"
   [ -e "$img" ] || return 1
-  local magic psz ksz tmpd dtb_off ok=1
+  local magic psz ksz ok=1
   magic=$(dd if="$img" bs=8 count=1 2>/dev/null || true)
   [ "$magic" = "ANDROID!" ] || return 1
   psz=$(read_u32le "$img" 36)
   ksz=$(read_u32le "$img" 8)
   [ "$psz" -ge 2048 ] && [ "$ksz" -gt 0 ] || return 1
+  # Fast streaming path: gzip stops cleanly before the appended DTB, and grep -q exits
+  # immediately once loader.efi's "misc_bcb: v1" marker is seen (~30 ms vs ~4.5 s in od|awk).
+  local kpages=$(( (ksz + psz - 1) / psz ))
+  if dd if="$img" bs="$psz" skip=1 count="$kpages" 2>/dev/null | head -c "$ksz" | gzip -dc 2>/dev/null | LC_ALL=C grep -a -F -q "$MISC_BCB_MARKER" 2>/dev/null; then
+    return 0
+  fi
+  # Fallback exact path (handles non-zero padding / unusual gzip trailer behavior).
+  local tmpd dtb_off
   tmpd=$(mktemp -d "${TMPDIR:-/data/local/tmp}/hakios-bcb.XXXXXX") || return 1
-  dd if="$img" bs="$psz" skip=1 count=$(( (ksz + psz - 1) / psz )) 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
+  dd if="$img" bs="$psz" skip=1 count="$kpages" 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
   dtb_off=$(find_dtb_offset "$tmpd/k.bin" "$ksz" 2>/dev/null || true)
   if [ -n "$dtb_off" ] && head -c "$dtb_off" "$tmpd/k.bin" | gzip -dc > "$tmpd/blob.bin" 2>/dev/null; then
     if find_xnup_offset "$tmpd/blob.bin" >/dev/null 2>&1 && LC_ALL=C grep -a -F -q "$MISC_BCB_MARKER" "$tmpd/blob.bin" 2>/dev/null; then
