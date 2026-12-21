@@ -310,8 +310,9 @@
       <div class="stat"><div class="stat-k">Stock Recovery Backup</div><div class="stat-v" id="s-bak">...</div></div>
       <div class="stat"><div class="stat-k">system.apfs</div><div class="stat-v" id="s-sys">...</div></div>
       <div class="stat"><div class="stat-k">dualboot.img</div><div class="stat-v" id="s-img">...</div></div>
+      <div class="stat full"><div class="stat-k">BCB Clearer (<code>misc_bcb: v1</code>)</div><div class="stat-v" id="s-bcb">...</div></div>
       <div class="stat full"><div class="stat-k">DSU Status</div><div class="stat-v" id="s-dsu">...</div></div>
-      <div class="stat full" id="legacy-bootb-box" style="display:none;"><div class="stat-k">Legacy boot_b Notice</div><div class="stat-v warn" id="s-bootb-legacy">boot_b still holds an old dual-boot image. Restore it after verifying recovery dual-boot.</div></div>
+      <div class="stat full" id="legacy-bootb-box" style="display:none;"><div class="stat-k">Legacy boot_b Warning</div><div class="stat-v warn" id="s-bootb-legacy">boot_b holds legacy HakiOS! Running fastboot set_active b would boot legacy HakiOS, not Android. Restore boot_b after verifying recovery dual-boot.</div></div>
     </div>
   </div>
 
@@ -371,8 +372,8 @@
     <div class="card-title"><span>Actions</span></div>
     <button class="btn sec" data-act="install-dsu" onclick="startTask('install-dsu')">1. Install / Update system.apfs in DSU</button>
     <button class="btn sec" data-act="backup-recovery" id="btn-backup-rec" onclick="startTask('backup-recovery')">2. Backup Stock Recovery (first-time only)</button>
-    <button class="btn sec" data-act="flash-recovery" id="btn-flash-rec" onclick="askConfirm('flash-recovery', 'Flash HakiOS UEFI dual-boot image to your active recovery partition? Your stock backup will NOT be overwritten, and boot_a / boot_b will NOT be touched.')">3. Flash HakiOS to Recovery</button>
-    <button class="btn" data-act="boot-ios" id="btn-boot-ios" onclick="askConfirm('boot-ios', 'Reboot into Recovery (HakiOS 27)? No slot switch or PC needed. Normal reboot from HakiOS returns straight to Android.')">4. Reboot to Recovery (HakiOS 27)</button>
+    <button class="btn sec" data-act="flash-recovery" id="btn-flash-rec" onclick="askConfirm('flash-recovery', 'Flash HakiOS UEFI dual-boot image to your active recovery partition? Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early so reboot/panic returns to Android). Your stock backup will NOT be overwritten, and boot_a / boot_b will NOT be touched.')">3. Flash HakiOS to Recovery</button>
+    <button class="btn" data-act="boot-ios" id="btn-boot-ios" onclick="askConfirm('boot-ios', 'Reboot into Recovery (HakiOS 27)? Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early so reboot/panic returns to Android). Verify boot_b does not hold legacy HakiOS before relying on set_active b.')">4. Reboot to Recovery (HakiOS 27)</button>
     <button class="btn sec" data-act="save-log" onclick="startTask('save-log')">5. Save Log</button>
     <button class="btn warn" data-act="restore-recovery" id="btn-restore-rec" onclick="askConfirm('restore-recovery', 'Restore untouched stock recovery from your verified backup?')">Restore Stock Recovery</button>
     <button class="btn sec" data-act="restore-boot-b" id="btn-restore-bootb" style="display:none;" onclick="askConfirm('restore-boot-b', 'Restore legacy boot_b from boot_b.orig.img? Do this after verifying PC-free recovery dual-boot works.')">Restore Legacy boot_b Backup</button>
@@ -386,7 +387,7 @@
       </div>
     </div>
 
-    <div class="hint"><b>PC-Free Dual-Boot:</b> Hold <b>Power + Volume Up</b> (or tap step 4) to boot HakiOS 27. Normal reboot returns to Android &mdash; zero PC/fastboot needed in either direction.<br><b>Safety:</b> Always run <b>step 2</b> once while stock recovery is still flashed. Step 3 refuses to run without a verified stock backup, and step 2 refuses to overwrite an existing stock backup or back up HakiOS.</div>
+    <div class="hint"><b>PC-Free Dual-Boot:</b> Requires <b>r135+</b> <code>loader.efi</code> with <code>misc_bcb: v1</code> (clears <code>boot-recovery</code> early so reboot/panic returns to Android). Pre-r135 images are blocked automatically.<br><b>Safety:</b> Always run <b>step 2</b> once while stock recovery is still flashed. Step 3 refuses to run without a verified stock backup and <code>misc_bcb: v1</code>. Step 4 refuses to reboot into recovery if <code>misc_bcb: v1</code> is missing.</div>
   </div>
 
   <div class="card">
@@ -831,15 +832,19 @@ async function refresh() {
   bak.textContent = bakOk ? fmtBytes(map.recovery_backup) + " (locked)" : "not backed up";
   bak.className = "stat-v " + (bakOk ? "ok" : "warn");
 
+  const imgBcbOk = map.dualboot_misc_bcb === "yes";
+  const recBcbOk = map.recovery_misc_bcb === "yes";
   const bFlash = document.getElementById("btn-flash-rec");
   if (bFlash) {
-    bFlash.dataset.ready = bakOk ? "1" : "0";
-    bFlash.disabled = !bakOk;
+    const canFlash = bakOk && imgBcbOk;
+    bFlash.dataset.ready = canFlash ? "1" : "0";
+    bFlash.disabled = !canFlash;
   }
   const bBoot = document.getElementById("btn-boot-ios");
   if (bBoot) {
-    bBoot.dataset.ready = map.recovery_mode === "hakios" ? "1" : "0";
-    bBoot.disabled = map.recovery_mode !== "hakios";
+    const canBoot = map.recovery_mode === "hakios" && recBcbOk;
+    bBoot.dataset.ready = canBoot ? "1" : "0";
+    bBoot.disabled = !canBoot;
   }
   const bRestore = document.getElementById("btn-restore-rec");
   if (bRestore) bRestore.style.display = bakOk ? "" : "none";
@@ -865,6 +870,13 @@ async function refresh() {
   const img = document.getElementById("s-img");
   img.textContent = fmtBytes(map.dualboot_img);
   img.className = "stat-v " + (map.dualboot_img === "missing" ? "warn" : "ok");
+
+  const bcb = document.getElementById("s-bcb");
+  if (bcb) {
+    const recTxt = map.recovery_mode === "hakios" ? (recBcbOk ? "yes" : "MISSING") : "n/a";
+    bcb.textContent = "img=" + (imgBcbOk ? "yes" : "MISSING (pre-r135 blocked)") + " | recovery=" + recTxt;
+    bcb.className = "stat-v " + (imgBcbOk && (map.recovery_mode !== "hakios" || recBcbOk) ? "ok" : "warn");
+  }
 
   const dsu = document.getElementById("s-dsu");
   dsu.textContent = map.dsu || "?";

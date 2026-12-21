@@ -4,14 +4,14 @@ BIN="$MODDIR/system/bin/hakios-dualboot"
 [ -x "$BIN" ] || BIN="/system/bin/hakios-dualboot"
 
 echo "=========================================="
-echo " HakiOS Garnet Recovery Dual-Boot v2.0.0"
+echo " HakiOS Garnet Recovery Dual-Boot v2.1.0"
 echo "=========================================="
 "$BIN" status
 echo "------------------------------------------"
 echo "Volume Up   : Reboot to Recovery (HakiOS 27)"
 echo "Volume Down : Save last iOS boot log"
 echo "Wait 8s     : Save last iOS boot log & exit"
-echo "PC-free     : Power + Vol Up -> HakiOS | Normal reboot -> Android"
+echo "Safety      : Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early)."
 echo "Use WebUI for separated Backup / Flash / Restore of recovery."
 echo "------------------------------------------"
 

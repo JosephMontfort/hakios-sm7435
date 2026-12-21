@@ -107,6 +107,39 @@ img_has_xnup() {
   return $ok
 }
 
+MISC_BCB_MARKER="misc_bcb: v1"
+
+img_has_misc_bcb() {
+  local img="$1"
+  [ -e "$img" ] || return 1
+  local magic psz ksz tmpd dtb_off ok=1
+  magic=$(dd if="$img" bs=8 count=1 2>/dev/null || true)
+  [ "$magic" = "ANDROID!" ] || return 1
+  psz=$(read_u32le "$img" 36)
+  ksz=$(read_u32le "$img" 8)
+  [ "$psz" -ge 2048 ] && [ "$ksz" -gt 0 ] || return 1
+  tmpd=$(mktemp -d "${TMPDIR:-/data/local/tmp}/hakios-bcb.XXXXXX") || return 1
+  dd if="$img" bs="$psz" skip=1 count=$(( (ksz + psz - 1) / psz )) 2>/dev/null | head -c "$ksz" > "$tmpd/k.bin"
+  dtb_off=$(find_dtb_offset "$tmpd/k.bin" "$ksz" 2>/dev/null || true)
+  if [ -n "$dtb_off" ] && head -c "$dtb_off" "$tmpd/k.bin" | gzip -dc > "$tmpd/blob.bin" 2>/dev/null; then
+    if find_xnup_offset "$tmpd/blob.bin" >/dev/null 2>&1 && LC_ALL=C grep -a -F -q "$MISC_BCB_MARKER" "$tmpd/blob.bin" 2>/dev/null; then
+      ok=0
+    fi
+  fi
+  rm -rf "$tmpd"
+  return $ok
+}
+
+cmd_check_bcb() {
+  local img="${1:-$BOOT_IMG}"
+  [ -e "$img" ] || die "Image not found: $img"
+  if img_has_misc_bcb "$img"; then
+    echo "OK: $img contains '$MISC_BCB_MARKER' (r135+ boot-recovery clearer present)."
+  else
+    die "REFUSED: $img is missing '$MISC_BCB_MARKER' (pre-r135 loader.efi traps recovery boots in iOS)."
+  fi
+}
+
 check_boot_b_legacy() {
   # Returns: yes (legacy dualboot image detected on boot_b), no, or unknown
   local bak="$BACKUP_DIR/boot_b.orig.img"
@@ -221,17 +254,25 @@ cmd_set_persist() {
 }
 
 cmd_status() {
-  local slot dev dsu_st sys_sz boot_ok bak_ok rec_hdr rec_mode log_sz boot_b_legacy
+  local slot dev dsu_st sys_sz boot_ok bak_ok rec_hdr rec_mode log_sz boot_b_legacy img_bcb="no" rec_bcb="no"
   slot=$(getprop ro.boot.slot_suffix)
   dev=$(getprop ro.product.device)
   dsu_st=$("$GSI_TOOL" status 2>&1 | tr '\n' ' ' | sed 's/ *$//')
   [ -f "$SYS_IMG" ] && sys_sz=$(wc -c < "$SYS_IMG" | tr -d ' ') || sys_sz="missing"
-  [ -f "$BOOT_IMG" ] && boot_ok=$(wc -c < "$BOOT_IMG" | tr -d ' ') || boot_ok="missing"
+  if [ -f "$BOOT_IMG" ]; then
+    boot_ok=$(wc -c < "$BOOT_IMG" | tr -d ' ')
+    img_has_misc_bcb "$BOOT_IMG" && img_bcb="yes" || img_bcb="no"
+  else
+    boot_ok="missing"
+  fi
   resolve_recovery
   [ -s "$REC_BAK" ] && bak_ok=$(wc -c < "$REC_BAK" | tr -d ' ') || bak_ok="missing"
   rec_hdr=$(dd if="$REC_DEV" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
   [ -n "$rec_hdr" ] || rec_hdr="unknown"
   rec_mode=$(detect_recovery_mode)
+  if [ "$rec_mode" = "hakios" ]; then
+    img_has_misc_bcb "$REC_DEV" && rec_bcb="yes" || rec_bcb="no"
+  fi
   boot_b_legacy=$(check_boot_b_legacy)
   local latest_log
   latest_log=$(ls -t "$LOG_DIR"/garnet-ios27-dualboot-log*.txt 2>/dev/null | head -n 1 || true)
@@ -241,6 +282,7 @@ cmd_status() {
   echo "dsu=$dsu_st"
   echo "system_apfs=$sys_sz"
   echo "dualboot_img=$boot_ok"
+  echo "dualboot_misc_bcb=$img_bcb"
   echo "recovery_part=$REC_NAME"
   echo "recovery_real=$REC_REAL"
   echo "recovery_bytes=$REC_BYTES"
@@ -248,6 +290,7 @@ cmd_status() {
   echo "recovery_backup_sha=$(cat "$REC_BAK_SHA" 2>/dev/null || echo missing)"
   echo "recovery_magic=$rec_hdr"
   echo "recovery_mode=$rec_mode"
+  echo "recovery_misc_bcb=$rec_bcb"
   echo "boot_b_legacy=$boot_b_legacy"
   echo "log_size=$log_sz"
   echo "bootctl=${BOOTCTL:-missing}"
@@ -615,6 +658,9 @@ cmd_flash_recovery() {
   size=$(wc -c < "$img" | tr -d ' ')
   [ "$size" -le "$REC_BYTES" ] || die "Image ($size B) exceeds $REC_NAME ($REC_BYTES B)"
 
+  # Safety gate: refuse pre-r135 images lacking misc_bcb: v1 (boot-recovery clearer).
+  img_has_misc_bcb "$img" || die "REFUSED: $img does not contain '$MISC_BCB_MARKER'. Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early so reboot/panic returns to Android)."
+
   mkdir -p "$BACKUP_DIR"
   local flash_img="$img"
   local patched_tmp=""
@@ -641,6 +687,7 @@ cmd_flash_recovery() {
   echo "Using existing verified stock backup: $REC_BAK (untouched)."
 
   echo "Flashing $flash_img ($size bytes) to $REC_NAME ($REC_REAL)..."
+  img_has_misc_bcb "$flash_img" || { rm -f "$patched_tmp"; die "REFUSED: final image $flash_img is missing '$MISC_BCB_MARKER'."; }
   dd if="$flash_img" of="$REC_DEV" bs=4096 conv=notrunc,fsync || { rm -f "$patched_tmp"; die "dd to $REC_NAME failed"; }
 
   local src_sha dst_sha head_sha
@@ -653,7 +700,7 @@ cmd_flash_recovery() {
   rec_state_set "${REC_NAME}_flashed_head_sha" "$head_sha"
   sync
   echo "$REC_NAME flashed and verified (SHA-256: $src_sha)."
-  echo "PC-free usage: Power + Volume Up (or Reboot to Recovery) -> HakiOS 27. Normal reboot -> Android."
+  echo "Safety: Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early so reboot/panic returns to Android)."
   echo "boot_a and boot_b were NOT touched."
 }
 
@@ -711,6 +758,11 @@ cmd_boot_ios() {
   [ "$magic" = "ANDROID!" ] || die "$REC_NAME does not contain a valid ANDROID! image."
   mode=$(detect_recovery_mode)
   [ "$mode" = "hakios" ] || die "$REC_NAME does not currently contain a flashed HakiOS image (state=$mode). Run 'Flash HakiOS to Recovery' first."
+  img_has_misc_bcb "$REC_DEV" || die "REFUSED: $REC_NAME does not contain '$MISC_BCB_MARKER'. Flash an r135+ loader.efi image first so boot-recovery is cleared early."
+
+  if [ "$(check_boot_b_legacy)" = "yes" ]; then
+    echo "WARNING: boot_b appears to hold legacy HakiOS. Running 'fastboot set_active b' would boot legacy HakiOS, not stock Android."
+  fi
 
   local have
   have=$(conf_get installed_userdata_mb)
@@ -719,7 +771,7 @@ cmd_boot_ios() {
   fi
 
   echo "Rebooting into $REC_NAME (HakiOS 27) — NO slot switch, NO PC needed!"
-  echo "Normal reboot from HakiOS returns straight to Android."
+  echo "Requires r135+ loader.efi with misc_bcb: v1 (clears boot-recovery early so reboot/panic returns to Android)."
   sync
   svc power reboot recovery 2>/dev/null || reboot recovery
 }
@@ -899,6 +951,7 @@ case "${1:-status}" in
   restore-recovery) cmd_restore_recovery ;;
   restore-boot-b) cmd_restore_boot_b ;;
   boot-ios) cmd_boot_ios ;;
+  check-bcb) cmd_check_bcb "${2:-}" ;;
   read-log|save-log) cmd_read_log "${2:-}" ;;
   get-persist) cmd_get_persist ;;
   set-persist) cmd_set_persist "${2:-}" "${3:-}" ;;
@@ -910,7 +963,7 @@ case "${1:-status}" in
   start-bg) cmd_start_bg "${2:-}" ;;
   poll-bg) cmd_poll_bg ;;
   *)
-    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|backup-recovery [--force]|flash-recovery|restore-recovery|restore-boot-b|boot-ios|save-log|read-log|get-persist|set-persist|set-engine|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
+    echo "Usage: hakios-dualboot {status|install-dsu|wipe-dsu|backup-recovery [--force]|flash-recovery|restore-recovery|restore-boot-b|boot-ios|check-bcb [img]|save-log|read-log|get-persist|set-persist|set-engine|get-cmdline|set-cmdline|reset-cmdline|patch-img|start-bg|poll-bg}"
     exit 1
     ;;
 esac
