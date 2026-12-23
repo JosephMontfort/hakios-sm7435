@@ -12,13 +12,18 @@
 	features = "cpufreq-epss", "display-scan", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g", "gpu-a710", "wifi-wcn6750",
 	           "modem-sm7325", "speaker-aw88261", "mic-wcd938x";
 
-	// Software backlight until gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, and dispcc-mdss-ahb-cbcr
-	// are verified from gcc-parrot.c / dispcc-parrot.c.
-	// Verified DCS panel parameters from live_fdt.dts (qcom,mdss_dsi_n16_36_0d_0a_dsc_vid):
-	//   panel-mode = "video"; min = <8>; max = <4095>; restore = <307>;
-	//   bytes = <2>; byte-order = "msb-first";
+	// Verified DCS panel parameters from live_fdt.dts (qcom,mdss_dsi_n16_36_0d_0a_dsc_vid)
+	// and live /sys/class/backlight/panel0-backlight (max_brightness = 4095, type = raw).
+	// Clock offsets in soc.dtsi (gcc-disp-ahb-cbcr, dispcc-mdss-gdscr, dispcc-mdss-ahb-cbcr)
+	// are already active with fb_hz=120 / dsi0@0x0ae94000 (qcom,dsi-ctrl-hw-v2.6).
 	backlight {
-		type = "soft";
+		type = "dcs";
+		panel-mode = "video";
+		min = <8>;
+		max = <4095>;
+		restore = <307>;
+		bytes = <2>;
+		byte-order = "msb-first";
 	};
 
 	// The keys on the PMICs (SPMI slave << 8 | high byte of peripheral registers).
