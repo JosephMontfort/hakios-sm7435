@@ -10,7 +10,7 @@
 	// Features whose drivers exist in common and whose board/SoC sections are verified for Garnet.
 	// Note: Adreno 710 (Gen 7_3_0) and dual AW88261 (with reset/spksw GPIOs) await driver/feature support.
 	features = "cpufreq-epss", "display-scan", "ddr-rpmh", "battery-uefi", "buttons-pmic", "adsp", "touch-ft3683g", "gpu-a710", "wifi-wcn6750",
-	           "modem-sm7325", "speaker-aw88261", "mic-wcd938x";
+	           "modem-sm7325", "speaker-aw88261", "mic-wcd938x", "haptic-qcom-hv";
 
 	// Verified DCS panel parameters from live_fdt.dts (qcom,mdss_dsi_n16_36_0d_0a_dsc_vid)
 	// and live /sys/class/backlight/panel0-backlight (max_brightness = 4095, type = raw).
@@ -75,6 +75,17 @@
 	// The microphones' codec (WCD938x), reset pin from live_fdt.dts.
 	mic {
 		codec-reset = <102>;
+	};
+
+	// PM8350B HV-Haptics (SPMI slave 3, 0xf000/0xf100/0xf200; live qcom-hv-haptics.ko, DT, & sysfs).
+	// Calibrated LRA frequency: 173.4 Hz (5767 us); DT continuous vmax: 1400 mV, effect max: 3600 mV.
+	haptic-hv {
+		cfg = <0x3f0>;
+		ptn = <0x3f1>;
+		hbst = <0x3f2>;
+		vmax-mv = <1400>;
+		tap-vmax-mv = <2500>;
+		lra-us = <5767>;
 	};
 
 	// The audio DSP (reserved-memory adsp_region@9f500000 in live_fdt.dts).
