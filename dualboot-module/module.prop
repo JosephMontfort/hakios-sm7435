@@ -1,6 +1,6 @@
 id=hakios_garnet_dualboot
 name=HakiOS Garnet Dual-Boot Manager
-version=v2.1.0
-versionCode=210
+version=v2.1.1
+versionCode=211
 author=HakiOS Garnet
 description=PC-free recovery-partition dual-boot (requires r135+ loader.efi with misc_bcb: v1 to clear boot-recovery early), separated stock recovery backup/flash/restore, zero-GPT-write DSU (system.apfs) installer, and boot log reader for POCO X6 5G (garnet).

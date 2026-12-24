@@ -352,7 +352,7 @@
     <div class="card-title">
       <span>Boot Arguments</span>
       <div style="display:flex;gap:6px;align-items:center;">
-        <span class="pill" id="cmd-len-pill">0 / 607</span>
+        <span class="pill" id="cmd-len-pill">0 / 889</span>
         <button class="btn sec sm" id="btn-cmd-reset" onclick="resetCmdline()">Reset</button>
       </div>
     </div>
@@ -604,12 +604,15 @@ function renderArgs() {
   updateCmdPreview();
 }
 
+const MAX_USER_CMDLINE = 889;
+const WARN_USER_CMDLINE = 760;
+
 function updateCmdPreview() {
   const cmd = buildCmdline();
   document.getElementById("cmdline-preview").textContent = cmd || "(empty)";
   const pill = document.getElementById("cmd-len-pill");
-  pill.textContent = cmd.length + " / 607";
-  pill.className = "pill " + (cmd.length > 607 ? "err" : (cmd.length > 520 ? "warn" : "ok"));
+  pill.textContent = cmd.length + " / " + MAX_USER_CMDLINE;
+  pill.className = "pill " + (cmd.length > MAX_USER_CMDLINE ? "err" : (cmd.length > WARN_USER_CMDLINE ? "warn" : "ok"));
 }
 
 function toggleCatalogArg(it) {
@@ -654,8 +657,8 @@ function onArgsChanged() {
   renderArgs();
   const cmd = buildCmdline();
   const st = document.getElementById("cmd-save-status");
-  if (cmd.length > 607) {
-    st.textContent = "Too long (>607 chars)";
+  if (cmd.length > MAX_USER_CMDLINE) {
+    st.textContent = "Too long (>" + MAX_USER_CMDLINE + " chars; reserves 93 loader + 41 persist/engine of XNU's 1023)";
     return;
   }
   st.textContent = "Saving...";

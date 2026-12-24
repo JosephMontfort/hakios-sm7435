@@ -10,6 +10,11 @@ BACKUP_DIR="/data/adb/hakios-dualboot"
 CMDLINE_CONF="$BACKUP_DIR/cmdline.conf"
 PERSIST_CONF="$BACKUP_DIR/persist.conf"
 DEFAULT_CMDLINE="cpus=8 bootcpu=7 cpufreq=1 ddr=2 buttons=1 battery=1 adsp=1 touchscreen=1 launchd_unsecure_cache=1 gpu_recover=1 ufs=2 metal_pm4=4 metal_pm4_words=4096 metal_targets=1"
+# xnu-12377 + loader.efi both use BOOT_LINE_LENGTH=1024 (1023 usable chars + NUL).
+# On Garnet, loader.efi prepends 93 chars ("debug=0x8 hv_wdt_pet=1 ufs_shared_pa=0x... battery_shared_pa=0x... ").
+# Reserve 41 chars for apply_persist (" ufs_write=1 var_store=1 metal_arcturus=1").
+MAX_PAYLOAD_CMDLINE=930
+MAX_USER_CMDLINE=889
 TASK_PID="$BACKUP_DIR/task.pid"
 TASK_RC="$BACKUP_DIR/task.rc"
 TASK_LOG="$BACKUP_DIR/task.log"
@@ -307,8 +312,9 @@ cmd_status() {
 
 validate_cmdline() {
   local s="$1"
+  local max_len="${2:-$MAX_PAYLOAD_CMDLINE}"
   local len=${#s}
-  [ "$len" -le 607 ] || die "cmdline length ($len) exceeds 607-char limit"
+  [ "$len" -le "$max_len" ] || die "cmdline length ($len) exceeds ${max_len}-char limit"
   case "$s" in
     *"
 "*) die "cmdline must be a single line" ;;
@@ -532,10 +538,10 @@ cmd_get_cmdline() {
 cmd_set_cmdline() {
   local val
   val=$(strip_persist "${1:-}")
-  validate_cmdline "$val"
+  validate_cmdline "$val" "$MAX_USER_CMDLINE"
   mkdir -p "$BACKUP_DIR"
   printf '%s\n' "$val" > "$CMDLINE_CONF"
-  echo "Saved boot arguments (${#val}/607 chars): $val"
+  echo "Saved boot arguments (${#val}/${MAX_USER_CMDLINE} chars): $val"
 }
 
 cmd_reset_cmdline() {
@@ -547,7 +553,7 @@ cmd_patch_img() {
   local src="${1:-$BOOT_IMG}" dst="${2:-}" cmd="${3:-}"
   [ -n "$dst" ] || die "Usage: hakios-dualboot patch-img <src> <dst> <cmdline>"
   patch_dualboot_img "$src" "$dst" "$cmd"
-  echo "Patched $dst (${#cmd}/607 chars): $cmd"
+  echo "Patched $dst (${#cmd}/${MAX_PAYLOAD_CMDLINE} chars): $cmd"
 }
 
 cmd_install_dsu() {
@@ -566,22 +572,35 @@ cmd_install_dsu() {
   local ud_mb=64 ud_bytes
   [ "$(persist_get)" = 1 ] && ud_mb=$(($(userdata_gb_get) * 1024))
   ud_bytes=$(awk -v m="$ud_mb" 'BEGIN { printf "%.0f", m * 1048576 }')
-  need_kb=$(awk -v s="$size" -v m="$ud_mb" 'BEGIN { printf "%.0f", (s / 1024) + m * 1024 + 1048576 }')
+  # An update keeps userdata_gsi (iOS /private/var) when a DSU of the same userdata size is there. `gsi_tool
+  # install` cannot: it deletes and re-creates userdata every time (gsid PartitionInstaller::Preallocate), so
+  # every new system.apfs booted as a factory-fresh iOS. `create-partition` replaces the named partition alone.
+  local keep=0 installed=0
+  "$GSI_TOOL" status 2>/dev/null | grep -qE "installed|running" && installed=1
+  [ "$installed" = 1 ] && [ "$(conf_get installed_userdata_mb)" = "$ud_mb" ] && keep=1
+  need_kb=$(awk -v s="$size" -v m="$ud_mb" -v k="$keep" 'BEGIN { printf "%.0f", (s / 1024) + (k ? 0 : m * 1024) + 1048576 }')
   awk -v a="${avail_kb:-0}" -v n="$need_kb" 'BEGIN { exit (a >= n ? 0 : 1) }' || die "Insufficient /data free space (${avail_kb} KiB < ${need_kb} KiB)"
   echo "Persistence: $([ "$(persist_get)" = 1 ] && echo ON || echo OFF); DSU userdata: ${ud_mb} MB"
 
-  if "$GSI_TOOL" status 2>/dev/null | grep -qE "installed|running"; then
-    echo "Wiping existing DSU allocation..."
-    "$GSI_TOOL" disable >/dev/null 2>&1 || true
-    "$GSI_TOOL" wipe || die "gsi_tool wipe failed"
-  fi
-
-  echo "Installing $img ($size bytes) into DSU via pipe (1-3 min)..."
-  if ! cat "$img" | "$GSI_TOOL" install --gsi-size "$size" --userdata-size "$ud_bytes" --no-reboot; then
-    echo "Install failed; cleaning up..."
-    "$GSI_TOOL" cancel >/dev/null 2>&1 || true
-    "$GSI_TOOL" wipe >/dev/null 2>&1 || true
-    die "gsi_tool install failed"
+  if [ "$keep" = 1 ]; then
+    echo "Updating system.apfs only ($size bytes, 1-3 min): iOS data in the DSU is KEPT."
+    if ! cat "$img" | "$GSI_TOOL" create-partition --partition-name system --size "$size"; then
+      "$GSI_TOOL" cancel >/dev/null 2>&1 || true    # drops the half-written system image only
+      die "system-only update failed; iOS data was NOT wiped. Run it again, or use 'Wipe DSU Allocation' to start over"
+    fi
+  else
+    if [ "$installed" = 1 ]; then
+      echo "WARNING: userdata size differs from the installed DSU: iOS data is ERASED by this install."
+      "$GSI_TOOL" disable >/dev/null 2>&1 || true
+      "$GSI_TOOL" wipe || die "gsi_tool wipe failed"
+    fi
+    echo "Installing $img ($size bytes) into DSU via pipe (1-3 min)..."
+    if ! cat "$img" | "$GSI_TOOL" install --gsi-size "$size" --userdata-size "$ud_bytes" --no-reboot; then
+      echo "Install failed; cleaning up..."
+      "$GSI_TOOL" cancel >/dev/null 2>&1 || true
+      "$GSI_TOOL" wipe >/dev/null 2>&1 || true
+      die "gsi_tool install failed"
+    fi
   fi
 
   "$GSI_TOOL" disable || die "gsi_tool disable failed"
@@ -682,7 +701,7 @@ cmd_flash_recovery() {
     eff=$(apply_persist "$base")
     if [ "$saved" = 1 ] || [ "$eff" != "$base" ]; then
       patched_tmp="$BACKUP_DIR/recovery.patched.img"
-      echo "Patching boot arguments (${#eff}/607 chars): $eff"
+      echo "Patching boot arguments (${#eff}/${MAX_PAYLOAD_CMDLINE} chars): $eff"
       patch_dualboot_img "$img" "$patched_tmp" "$eff"
       flash_img="$patched_tmp"
       size=$(wc -c < "$flash_img" | tr -d ' ')
